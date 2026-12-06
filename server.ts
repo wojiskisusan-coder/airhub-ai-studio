@@ -58,6 +58,7 @@ function isAllowedRelayOrigin(origin: string): boolean {
     process.env.APP_URL,
     process.env.RELAY_BASE_URL,
     process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+    'https://air-hub-chats.vercel.app',
   ].filter((v): v is string => Boolean(v));
 
   if (configuredRaw.trim() === '*') {

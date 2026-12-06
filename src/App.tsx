@@ -1414,7 +1414,15 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed');
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not yet in Firebase Authentication → Settings → Authorized domains (project gen-lang-client-0843911933). Add "${host}" there and retry.`
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Google sign-in failed');
+      }
     } finally {
       setSigningIn(false);
     }

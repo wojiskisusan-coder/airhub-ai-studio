@@ -816,7 +816,7 @@ export async function sendEncryptedAttachmentWithProgress({
       totalBytes,
     }),
   })
-    .then((r) => r.ok)
+    .then((r) => r.ok && (r.headers.get('content-type') || '').includes('application/json'))
     .catch(() => false);
 
   let msgDocCreated = false;
@@ -955,7 +955,7 @@ export async function sendEncryptedAttachmentWithProgress({
           method: 'POST',
           signal,
         });
-        if (completeRes.ok) {
+        if (completeRes.ok && (completeRes.headers.get('content-type') || '').includes('application/json')) {
           const completed = (await completeRes.json()) as { fileUrl?: string };
           if (completed.fileUrl) {
             completedFileUrl = completed.fileUrl.slice(0, BLUEPRINT_LIMITS.ATTACHMENT_URL_MAX);
@@ -1349,7 +1349,7 @@ export async function sendGroupAttachmentWithProgress(params: {
             totalBytes,
           }),
         })
-          .then((r) => r.ok)
+          .then((r) => r.ok && (r.headers.get('content-type') || '').includes('application/json'))
           .catch(() => false)
       : Promise.resolve(false);
 
@@ -1435,6 +1435,11 @@ export async function sendGroupAttachmentWithProgress(params: {
       }
 
       await Promise.all(tasks);
+
+      if (!httpUploadOk && !persistToFirestoreChunks) {
+        throw new Error('Files over 15 MB require an active Relay server (VITE_RELAY_URL).');
+      }
+
       const elapsedSec = Math.max(0.05, (Date.now() - uploadStart) / 1000);
       const ratio = end / Math.max(1, encTotal);
       const shownBytes = Math.round(ratio * totalBytes);
@@ -1462,7 +1467,7 @@ export async function sendGroupAttachmentWithProgress(params: {
         method: 'POST',
         signal,
       }).catch(() => null);
-      if (completeRes?.ok) {
+      if (completeRes?.ok && (completeRes.headers.get('content-type') || '').includes('application/json')) {
         const completed = (await completeRes.json()) as { fileUrl?: string };
         if (completed.fileUrl) completedFileUrl = completed.fileUrl.slice(0, BLUEPRINT_LIMITS.ATTACHMENT_URL_MAX);
       }

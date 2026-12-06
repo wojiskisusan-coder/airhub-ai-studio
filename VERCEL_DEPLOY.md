@@ -23,13 +23,13 @@ Import this repository in Vercel and keep the defaults detected from `vercel.jso
 
 ## 2. Enable Firebase Auth for Your Vercel Domain (Required)
 
-After your first deploy creates a `*.vercel.app` (or custom) domain:
+After deploying to `air-hub-chats.vercel.app` (or any custom domain):
 
-1. Open **Firebase Console** → Project `gen-lang-client-0843911933`.
+1. Open **Firebase Console** → Project `gen-lang-client-0843911933` (`https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/settings`).
 2. Go to **Authentication** → **Settings** → **Authorized domains**.
-3. Click **Add domain** and add your Vercel domain (e.g., `your-app.vercel.app` and any custom domain).
+3. Click **Add domain** and add `air-hub-chats.vercel.app` (exact hostname, no `https://`).
 
-Without this step, Google Sign-In popups (`signInWithPopup`) will be blocked on the Vercel domain.
+Without this step, Google Sign-In popups (`signInWithPopup`) will be blocked on `air-hub-chats.vercel.app`.
 
 ---
 
@@ -50,7 +50,7 @@ Because Vercel Serverless Functions do not support persistent `/ws` WebSockets o
 1. Deploy this repo as a Node Web Service running:
    - Build: `npm install && npm run build`
    - Start: `npm start`
-   - Optional Env: `ALLOWED_ORIGINS=https://your-app.vercel.app` (`https://*.vercel.app` is already permitted by default)
+   - Optional Env: `ALLOWED_ORIGINS=https://air-hub-chats.vercel.app` (`https://*.vercel.app` and `https://air-hub-chats.vercel.app` are already permitted by default)
 2. In **Vercel → Project Settings → Environment Variables**, add:
    - `VITE_RELAY_URL` = `https://your-relay-host.onrender.com` (no trailing slash)
 3. Redeploy on Vercel.
