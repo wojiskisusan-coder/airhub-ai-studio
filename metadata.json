@@ -1,0 +1,6 @@
+{
+  "name": "RelayLine",
+  "description": "End-to-end encrypted real-time messaging with synchronized attachment progress, profile creation, and resilient audio and video calling.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

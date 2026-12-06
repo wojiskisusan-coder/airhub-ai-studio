@@ -1,0 +1,674 @@
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
+import zlib from 'zlib';
+import { WebSocketServer, WebSocket } from 'ws';
+
+interface PendingUpload {
+  attachmentId: string;
+  messageId: string;
+  conversationId: string;
+  senderId: string;
+  recipientId: string;
+  recipientIds: string[];
+  fileName: string;
+  mimeType: string;
+  totalBytes: number;
+  bytesReceived: number;
+  startedAt: number;
+  chunks: Map<number, Buffer>;
+}
+
+const PORT = Number(process.env.PORT || 3000);
+const UPLOADS_DIR = path.resolve(process.cwd(), '.relayline-uploads');
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+let isProdStaticMode = false;
+
+function getCurrentAppVersion(): { buildId: string; builtAt: string | null } {
+  if (!isProdStaticMode) {
+    return { buildId: 'dev', builtAt: null };
+  }
+  const versionFile = path.resolve(process.cwd(), 'dist', 'version.json');
+  try {
+    if (fs.existsSync(versionFile)) {
+      const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8')) as {
+        buildId?: string;
+        builtAt?: string;
+      };
+      if (parsed.buildId) {
+        return { buildId: parsed.buildId, builtAt: parsed.builtAt || null };
+      }
+    }
+  } catch {
+    // ignore invalid version.json
+  }
+  return { buildId: 'prod', builtAt: null };
+}
+
+const fileRegistry = new Map<string, { filePath: string; mimeType: string; fileName: string }>();
+const uploads = new Map<string, PendingUpload>();
+
+const app = express();
+
+function isAllowedRelayOrigin(origin: string): boolean {
+  const configuredRaw = process.env.ALLOWED_ORIGINS || '';
+  const dynamicDefaults = [
+    process.env.APP_URL,
+    process.env.RELAY_BASE_URL,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+  ].filter((v): v is string => Boolean(v));
+
+  if (configuredRaw.trim() === '*') {
+    return true;
+  }
+
+  const patterns = [
+    ...configuredRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    ...dynamicDefaults,
+    'https://*.vercel.app',
+    'http://localhost:*',
+    'http://127.0.0.1:*',
+  ];
+
+  for (const pattern of patterns) {
+    if (pattern === origin) return true;
+    if (pattern.startsWith('https://*.')) {
+      const suffix = pattern.slice('https://*'.length);
+      if (origin.startsWith('https://') && origin.endsWith(suffix)) return true;
+    }
+    if (pattern.endsWith(':*')) {
+      const prefix = pattern.slice(0, -1);
+      if (origin.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isAllowedRelayOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-chunk-index');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+app.use(express.json({ limit: '10mb' }));
+app.use('/api/attachments/:id/chunk-bin', express.raw({ type: 'application/octet-stream', limit: '25mb' }));
+
+// Never allow browsers or proxies to cache Service Worker scripts, manifest, or build metadata
+app.use((req, res, next) => {
+  if (
+    req.path === '/sw.js' ||
+    req.path === '/dev-sw.js' ||
+    req.path === '/registerSW.js' ||
+    req.path === '/manifest.webmanifest' ||
+    req.path === '/version.json' ||
+    req.path === '/index.html' ||
+    req.path === '/' ||
+    /^\/workbox-[^/]+\.js$/.test(req.path)
+  ) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    if (req.path === '/sw.js' || req.path === '/dev-sw.js') {
+      res.setHeader('Service-Worker-Allowed', '/');
+    }
+  }
+  next();
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+interface ClientMeta {
+  ws: WebSocket;
+  accountId?: string;
+}
+
+const clients = new Set<ClientMeta>();
+
+function broadcastAll(event: string, payload: unknown): void {
+  const frame = JSON.stringify({ event, payload });
+  for (const client of clients) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(frame);
+    }
+  }
+}
+
+function sendToUsers(userIds: string[], event: string, payload: unknown): void {
+  const allowed = new Set(userIds.filter(Boolean));
+  const frame = JSON.stringify({ event, payload });
+  for (const client of clients) {
+    if (
+      client.ws.readyState === WebSocket.OPEN &&
+      client.accountId &&
+      allowed.has(client.accountId)
+    ) {
+      client.ws.send(frame);
+    }
+  }
+}
+
+function getOnlineAccountIds(): string[] {
+  return Array.from(
+    new Set(
+      Array.from(clients)
+        .map((c) => c.accountId)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+}
+
+// Health check & instant PWA version check
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.get('/api/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.json(getCurrentAppVersion());
+});
+
+// Upload custom avatar / group photo (returns URL stored on Firestore profile or group)
+app.post('/api/avatars', (req, res) => {
+  const { dataBase64, mimeType, fileName } = req.body as {
+    dataBase64?: string;
+    mimeType?: string;
+    fileName?: string;
+  };
+  if (!dataBase64 || !mimeType || !mimeType.startsWith('image/')) {
+    res.status(400).json({ error: 'Valid image file is required' });
+    return;
+  }
+
+  const buffer = Buffer.from(dataBase64, 'base64');
+  if (buffer.byteLength > 5 * 1024 * 1024) {
+    res.status(400).json({ error: 'Avatar must be under 5 MB' });
+    return;
+  }
+
+  const fileId = `avatar_${crypto.randomUUID()}`;
+  const filePath = path.join(UPLOADS_DIR, fileId);
+  fs.writeFileSync(filePath, buffer);
+  fileRegistry.set(fileId, {
+    filePath,
+    mimeType,
+    fileName: fileName || 'avatar.png',
+  });
+
+  res.status(201).json({ avatarUrl: `/api/uploads/${fileId}` });
+});
+
+// Instant Attachment Init: broadcasts 'attachment:started' immediately to sender & recipients
+app.post('/api/attachments/init', (req, res) => {
+  const {
+    attachmentId,
+    messageId,
+    conversationId,
+    senderId,
+    recipientId,
+    recipientIds,
+    fileName,
+    mimeType,
+    totalBytes,
+  } = req.body as {
+    attachmentId?: string;
+    messageId?: string;
+    conversationId?: string;
+    senderId?: string;
+    recipientId?: string;
+    recipientIds?: string[];
+    fileName?: string;
+    mimeType?: string;
+    totalBytes?: number;
+  };
+
+  const targetIds = Array.isArray(recipientIds)
+    ? recipientIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : recipientId
+    ? [recipientId]
+    : [];
+
+  if (!senderId || targetIds.length === 0 || !fileName || typeof totalBytes !== 'number') {
+    res.status(400).json({ error: 'Missing attachment metadata' });
+    return;
+  }
+
+  const primaryRecipient = recipientId || targetIds[0];
+  const attId = attachmentId || `att_${crypto.randomUUID().slice(0, 12)}`;
+  const msgId = messageId || `msg_${crypto.randomUUID().slice(0, 12)}`;
+  const convId = conversationId || [senderId, primaryRecipient].sort().join('__');
+
+  const uploadRecord: PendingUpload = {
+    attachmentId: attId,
+    messageId: msgId,
+    conversationId: convId,
+    senderId,
+    recipientId: primaryRecipient,
+    recipientIds: targetIds,
+    fileName: fileName.slice(0, 180),
+    mimeType: mimeType || 'application/octet-stream',
+    totalBytes: Math.max(1, totalBytes),
+    bytesReceived: 0,
+    startedAt: Date.now(),
+    chunks: new Map(),
+  };
+
+  uploads.set(attId, uploadRecord);
+
+  const startedPayload = {
+    attachmentId: attId,
+    messageId: msgId,
+    conversationId: convId,
+    senderId,
+    recipientId: primaryRecipient,
+    recipientIds: targetIds,
+    fileName: uploadRecord.fileName,
+    mimeType: uploadRecord.mimeType,
+    totalBytes: uploadRecord.totalBytes,
+    bytesTransferred: 0,
+    progress: 1,
+    speedBps: 0,
+    createdAtMs: Date.now(),
+  };
+
+  sendToUsers([senderId, ...targetIds], 'attachment:started', startedPayload);
+  res.status(201).json(startedPayload);
+});
+
+function handleIncomingChunk(id: string, chunkIndex: number, chunkBuf: Buffer, res: express.Response): void {
+  const upload = uploads.get(id);
+  if (!upload) {
+    res.status(404).json({ error: 'Upload session not found' });
+    return;
+  }
+
+  if (!upload.chunks.has(chunkIndex)) {
+    upload.bytesReceived = Math.min(upload.totalBytes, upload.bytesReceived + chunkBuf.byteLength);
+  }
+  upload.chunks.set(chunkIndex, chunkBuf);
+
+  const elapsedSec = Math.max(0.05, (Date.now() - upload.startedAt) / 1000);
+  const speedBps = Math.round(upload.bytesReceived / elapsedSec);
+  const progress = Math.min(99, Math.max(2, Math.round((upload.bytesReceived / upload.totalBytes) * 100)));
+
+  sendToUsers([upload.senderId, ...upload.recipientIds], 'attachment:progress', {
+    attachmentId: id,
+    messageId: upload.messageId,
+    conversationId: upload.conversationId,
+    senderId: upload.senderId,
+    recipientId: upload.recipientId,
+    bytesTransferred: upload.bytesReceived,
+    totalBytes: upload.totalBytes,
+    progress,
+    speedBps,
+  });
+
+  res.json({ progress, bytesTransferred: upload.bytesReceived, speedBps });
+}
+
+// Raw binary encrypted chunk upload
+app.post('/api/attachments/:id/chunk-bin', (req, res) => {
+  const chunkIndex = Number(req.header('x-chunk-index'));
+  if (!Number.isFinite(chunkIndex) || !Buffer.isBuffer(req.body)) {
+    res.status(400).json({ error: 'x-chunk-index header and binary body required' });
+    return;
+  }
+  handleIncomingChunk(req.params.id, chunkIndex, req.body, res);
+});
+
+// Complete upload & persist encrypted payload to disk
+app.post('/api/attachments/:id/complete', (req, res) => {
+  const { id } = req.params;
+  const upload = uploads.get(id);
+  if (!upload) {
+    res.status(404).json({ error: 'Upload session not found' });
+    return;
+  }
+
+  const orderedIndices = Array.from(upload.chunks.keys()).sort((a, b) => a - b);
+  const fullBuffer = Buffer.concat(orderedIndices.map((idx) => upload.chunks.get(idx)!));
+  const storedId = `blob_${crypto.randomUUID()}`;
+  const filePath = path.join(UPLOADS_DIR, storedId);
+  fs.writeFileSync(filePath, fullBuffer);
+
+  fileRegistry.set(storedId, {
+    filePath,
+    mimeType: 'application/octet-stream',
+    fileName: upload.fileName,
+  });
+
+  const fileUrl = `/api/uploads/${storedId}`;
+  const targets = [upload.senderId, ...upload.recipientIds];
+  const payload = {
+    attachmentId: id,
+    messageId: upload.messageId,
+    conversationId: upload.conversationId,
+    senderId: upload.senderId,
+    recipientId: upload.recipientId,
+    fileUrl,
+    totalBytes: upload.totalBytes,
+  };
+  uploads.delete(id);
+
+  sendToUsers(targets, 'attachment:complete', payload);
+  res.json(payload);
+});
+
+// Cancel / fail upload
+app.post('/api/attachments/:id/fail', (req, res) => {
+  const { id } = req.params;
+  const upload = uploads.get(id);
+  if (!upload) {
+    res.status(404).json({ error: 'Upload session not found' });
+    return;
+  }
+  const errorMessage = (req.body as { errorMessage?: string })?.errorMessage || 'Transfer cancelled';
+  const targets = [upload.senderId, ...upload.recipientIds];
+  const messageId = upload.messageId;
+  const conversationId = upload.conversationId;
+  const senderId = upload.senderId;
+  const recipientId = upload.recipientId;
+  uploads.delete(id);
+
+  sendToUsers(targets, 'attachment:error', {
+    attachmentId: id,
+    messageId,
+    conversationId,
+    senderId,
+    recipientId,
+    errorMessage,
+  });
+  res.json({ ok: true });
+});
+
+// Serve stored encrypted attachment bytes or uploaded avatar
+app.get('/api/uploads/:id', (req, res) => {
+  const safeId = path.basename(req.params.id);
+  const registryItem = fileRegistry.get(safeId);
+  const fallbackPath = path.join(UPLOADS_DIR, safeId);
+  const filePath = registryItem?.filePath || (fs.existsSync(fallbackPath) ? fallbackPath : null);
+
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).send('File not found');
+    return;
+  }
+
+  res.setHeader('Content-Type', registryItem?.mimeType || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(filePath);
+});
+
+// WebSocket handler for presence, typing indicators, WebRTC multi-party signaling, and transfer progress sync
+wss.on('connection', (ws) => {
+  const meta: ClientMeta = { ws };
+  clients.add(meta);
+
+  try {
+    ws.send(JSON.stringify({ event: 'server:version', payload: getCurrentAppVersion() }));
+  } catch {
+    // ignore initial version push failure
+  }
+
+  ws.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString()) as { event?: string; payload?: Record<string, unknown> };
+      if (!msg.event) return;
+
+      if (msg.event === 'presence:hello' && typeof msg.payload?.accountId === 'string') {
+        meta.accountId = msg.payload.accountId;
+        broadcastAll('presence:update', { onlineAccounts: getOnlineAccountIds() });
+      } else if (msg.event === 'presence:bye') {
+        meta.accountId = undefined;
+        broadcastAll('presence:update', { onlineAccounts: getOnlineAccountIds() });
+      } else if (msg.event === 'typing:state' && meta.accountId) {
+        const targetId = typeof msg.payload?.targetId === 'string' ? msg.payload.targetId : null;
+        const targetIds = Array.isArray(msg.payload?.targetIds)
+          ? (msg.payload.targetIds as unknown[]).filter((id): id is string => typeof id === 'string')
+          : null;
+        if (targetIds && targetIds.length > 0) {
+          sendToUsers(
+            targetIds.filter((id) => id !== meta.accountId),
+            'typing:state',
+            {
+              accountId: meta.accountId,
+              targetId,
+              groupId: typeof msg.payload?.groupId === 'string' ? msg.payload.groupId : null,
+            }
+          );
+        } else if (targetId) {
+          sendToUsers([targetId], 'typing:state', {
+            accountId: meta.accountId,
+            targetId,
+          });
+        } else if (typeof msg.payload?.peerId === 'string') {
+          sendToUsers([msg.payload.peerId], 'typing:state', {
+            accountId: meta.accountId,
+            targetId: null,
+          });
+        }
+      } else if (msg.event === 'rtc:signal' && meta.accountId) {
+        const targetId = typeof msg.payload?.targetId === 'string' ? msg.payload.targetId : '';
+        const targetIds = Array.isArray(msg.payload?.targetIds)
+          ? (msg.payload.targetIds as unknown[]).filter(
+              (id): id is string => typeof id === 'string' && id !== meta.accountId
+            )
+          : [];
+        const recipients = targetIds.length > 0 ? targetIds : targetId ? [targetId] : [];
+        if (recipients.length > 0) {
+          sendToUsers(recipients, 'rtc:signal', {
+            ...msg.payload,
+            fromId: meta.accountId,
+          });
+        }
+      } else if (
+        (msg.event === 'attachment:started' ||
+          msg.event === 'attachment:progress' ||
+          msg.event === 'attachment:complete' ||
+          msg.event === 'attachment:error') &&
+        meta.accountId
+      ) {
+        const recipientIds = Array.isArray(msg.payload?.recipientIds)
+          ? (msg.payload.recipientIds as unknown[]).filter((id): id is string => typeof id === 'string')
+          : typeof msg.payload?.recipientId === 'string'
+          ? [msg.payload.recipientId]
+          : [];
+        if (recipientIds.length > 0) {
+          sendToUsers([meta.accountId, ...recipientIds], msg.event, {
+            ...msg.payload,
+            senderId: meta.accountId,
+          });
+        }
+      }
+    } catch {
+      // ignore invalid frames
+    }
+  });
+
+  ws.on('close', () => {
+    clients.delete(meta);
+    broadcastAll('presence:update', { onlineAccounts: getOnlineAccountIds() });
+  });
+});
+
+function getStaticContentType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.js' || ext === '.mjs') return 'application/javascript; charset=utf-8';
+  if (ext === '.css') return 'text/css; charset=utf-8';
+  if (ext === '.html') return 'text/html; charset=utf-8';
+  if (ext === '.json') return 'application/json; charset=utf-8';
+  if (ext === '.webmanifest') return 'application/manifest+json; charset=utf-8';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  return 'application/octet-stream';
+}
+
+interface CompressedAsset {
+  raw: Buffer;
+  gzip: Buffer;
+  br: Buffer;
+  contentType: string;
+  immutable: boolean;
+}
+
+function buildCompressedAssetMap(distDir: string): Map<string, CompressedAsset> {
+  const cache = new Map<string, CompressedAsset>();
+  const compressibleExts = new Set(['.js', '.mjs', '.css', '.html', '.json', '.webmanifest', '.svg']);
+
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!compressibleExts.has(ext)) continue;
+        const raw = fs.readFileSync(fullPath);
+        const relUrl = '/' + path.relative(distDir, fullPath).replace(/\\/g, '/');
+        cache.set(relUrl, {
+          raw,
+          gzip: zlib.gzipSync(raw, { level: 6 }),
+          br: zlib.brotliCompressSync(raw, {
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+          }),
+          contentType: getStaticContentType(fullPath),
+          immutable: relUrl.startsWith('/assets/'),
+        });
+      }
+    }
+  };
+
+  walk(distDir);
+  return cache;
+}
+
+function sendCompressedAsset(
+  req: express.Request,
+  res: express.Response,
+  asset: CompressedAsset
+): void {
+  const accept = String(req.headers['accept-encoding'] || '');
+  res.setHeader('Content-Type', asset.contentType);
+  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader(
+    'Cache-Control',
+    asset.immutable
+      ? 'public, max-age=31536000, immutable'
+      : 'no-store, no-cache, must-revalidate'
+  );
+
+  if (accept.includes('br')) {
+    res.setHeader('Content-Encoding', 'br');
+    res.send(asset.br);
+  } else if (accept.includes('gzip')) {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.send(asset.gzip);
+  } else {
+    res.send(asset.raw);
+  }
+}
+
+async function start(): Promise<void> {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const hasDistBuild = fs.existsSync(path.join(distDir, 'index.html'));
+  const forceDev = process.argv.includes('--dev');
+  const useProdStatic =
+    hasDistBuild && (!forceDev || process.env.NODE_ENV === 'production');
+  isProdStaticMode = useProdStatic;
+
+  if (!useProdStatic) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
+      appType: 'spa',
+    });
+
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (result?.code) {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          const patched = result.code.replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            'transport.send = async () => {}; transport.invoke = async () => {}; transport.connect = async () => {}; /* HMR disabled: no-op transport */'
+          );
+          res.send(patched);
+          return;
+        }
+      } catch {
+        // fall through to vite.middlewares
+      }
+      next();
+    });
+
+    app.use(vite.middlewares);
+  } else {
+    const compressedAssets = buildCompressedAssetMap(distDir);
+    const indexAsset = compressedAssets.get('/index.html');
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) {
+        next();
+        return;
+      }
+      const key = req.path === '/' ? '/index.html' : req.path;
+      const hit = compressedAssets.get(key);
+      if (hit) {
+        sendCompressedAsset(req, res, hit);
+        return;
+      }
+      next();
+    });
+
+    app.use(
+      express.static(distDir, {
+        maxAge: '1y',
+        immutable: true,
+        index: false,
+      })
+    );
+
+    app.get('*', (req, res) => {
+      if (indexAsset) {
+        sendCompressedAsset(req, res, indexAsset);
+        return;
+      }
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `RelayLine server listening on http://0.0.0.0:${PORT} (${useProdStatic ? 'production' : 'dev'})`
+    );
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

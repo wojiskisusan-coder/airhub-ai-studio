@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+dev-dist/
+.relayline-uploads/
+coverage/
+.gradle/
+app/build/
+local.properties
+*.apk
+*.aab
+.DS_Store
+*.log
+.env*
+!.env.example

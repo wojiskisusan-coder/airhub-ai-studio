@@ -1,0 +1,240 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public directory profile, hybrid professional metadata, verification badge, and ECDH public key for a registered user (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "handle": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^@[a-zA-Z0-9_]+$" },
+        "accountType": { "type": "string", "enum": ["personal", "hybrid", "enterprise"] },
+        "role": { "type": "string", "maxLength": 60 },
+        "company": { "type": "string", "maxLength": 60 },
+        "industry": { "type": "string", "maxLength": 60 },
+        "skills": { "type": "array", "description": "Up to 12 professional skills or tags" },
+        "website": { "type": "string", "maxLength": 180 },
+        "openToCollab": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 60 },
+        "bio": { "type": "string", "maxLength": 200 },
+        "availability": { "type": "string", "enum": ["available", "in-call", "busy", "away"] },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "accentColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 },
+        "verifiedBadge": { "type": "string", "enum": ["none", "gold", "silver", "blue"] },
+        "badgePerks": { "type": "array", "description": "Perks granted alongside verified badge tier" },
+        "badgeGrantedBy": { "type": "string", "maxLength": 128 },
+        "publicKeyJwk": { "type": "object", "description": "ECDH P-256 public key JWK for E2EE" },
+        "publicKeyHistory": { "type": "array", "description": "Up to 12 historical ECDH P-256 public keys for multi-device message history decryption" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "handle", "availability", "accentColor", "publicKeyJwk", "createdAt", "updatedAt"]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Owner-only PII, synced E2EE key material, and private call routing preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "relayOnlyMode": { "type": "boolean" },
+        "autoReconnect": { "type": "boolean" },
+        "chatTheme": { "type": "string", "enum": ["slate", "ocean", "cobalt", "forest", "warm", "midnight"] },
+        "e2eeSyncedKey": { "type": "object", "description": "Owner-only synced ECDH P-256 JWK keypair for multi-browser access" },
+        "e2eeKeyHistory": { "type": "array", "description": "Owner-only keyring of up to 12 historical ECDH P-256 private JWKs for cross-device history decryption" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "relayOnlyMode", "autoReconnect", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "1:1 conversation metadata between two participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantA": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array", "description": "Strictly 2 participant UIDs" },
+        "lastMessagePreview": { "type": "string", "maxLength": 120 },
+        "typingAUntil": { "type": "number", "description": "Epoch ms until participantA typing indicator expires (0 when stopped)" },
+        "typingBUntil": { "type": "number", "description": "Epoch ms until participantB typing indicator expires (0 when stopped)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantA", "participantB", "participants", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "EncryptedMessage": {
+      "title": "EncryptedMessage",
+      "description": "End-to-end encrypted message or encrypted attachment record inside a conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ciphertext": { "type": "string", "maxLength": 20000 },
+        "iv": { "type": "string", "maxLength": 64 },
+        "e2eeVersion": { "type": "number" },
+        "senderKeyX": { "type": "string", "maxLength": 128 },
+        "recipientKeyX": { "type": "string", "maxLength": 128 },
+        "attachmentId": { "type": "string", "maxLength": 64 },
+        "attachmentName": { "type": "string", "maxLength": 180 },
+        "attachmentMime": { "type": "string", "maxLength": 100 },
+        "attachmentSize": { "type": "number" },
+        "attachmentIv": { "type": "string", "maxLength": 64 },
+        "attachmentStatus": { "type": "string", "enum": ["uploading", "complete", "error"] },
+        "attachmentUrl": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderId", "recipientId", "ciphertext", "iv", "e2eeVersion", "createdAt"]
+    },
+    "AttachmentChunk": {
+      "title": "AttachmentChunk",
+      "description": "End-to-end encrypted attachment chunk stored inside a message subcollection for reliable cross-instance retrieval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 700000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "messageId", "index", "dataBase64", "createdAt"]
+    },
+    "GroupCommunity": {
+      "title": "GroupCommunity",
+      "description": "Group chat or discoverable Community room with custom photo and shared encryption key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "kind": { "type": "string", "enum": ["group", "community"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "maxLength": 40 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "accentColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminIds": { "type": "array", "description": "UIDs with admin rights in the group/community" },
+        "memberIds": { "type": "array", "description": "Member UIDs" },
+        "isPublic": { "type": "boolean" },
+        "lastMessagePreview": { "type": "string", "maxLength": 120 },
+        "groupKey": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "kind", "accentColor", "ownerId", "adminIds", "memberIds", "isPublic", "lastMessagePreview", "groupKey", "createdAt", "updatedAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Encrypted message or attachment posted inside a Group or Community.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "senderAvatarUrl": { "type": "string", "maxLength": 500 },
+        "senderBadge": { "type": "string", "enum": ["none", "gold", "silver", "blue"] },
+        "ciphertext": { "type": "string", "maxLength": 20000 },
+        "iv": { "type": "string", "maxLength": 64 },
+        "attachmentId": { "type": "string", "maxLength": 64 },
+        "attachmentName": { "type": "string", "maxLength": 180 },
+        "attachmentMime": { "type": "string", "maxLength": 100 },
+        "attachmentSize": { "type": "number" },
+        "attachmentIv": { "type": "string", "maxLength": 64 },
+        "attachmentStatus": { "type": "string", "enum": ["uploading", "complete", "error"] },
+        "attachmentUrl": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "senderId", "senderName", "ciphertext", "iv", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time 1:1 or multi-participant audio/video call signaling session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array", "description": "2 to 12 invited/active call participant UIDs" },
+        "activeParticipantIds": { "type": "array", "description": "UIDs currently connected in the call" },
+        "isGroupCall": { "type": "boolean" },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "groupName": { "type": "string", "maxLength": 64 },
+        "roomToken": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_]+$" },
+        "callerStreamToken": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_]+$" },
+        "calleeStreamToken": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_]+$" },
+        "mode": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended"] },
+        "relayOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callerId", "calleeId", "roomToken", "callerStreamToken", "calleeStreamToken", "mode", "status", "relayOnly", "createdAt", "updatedAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "Serverless WebRTC SDP offer/answer/ICE/media-state signal relayed via Firestore when WebSocket transport is unavailable.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetIds": { "type": "array", "description": "Up to 12 target call participant UIDs" },
+        "kind": { "type": "string", "enum": ["offer", "answer", "ice", "ready", "join", "leave", "media-state"] },
+        "forceRelay": { "type": "boolean" },
+        "sdpType": { "type": "string", "enum": ["offer", "answer", "pranswer", "rollback"] },
+        "sdpText": { "type": "string", "maxLength": 16000 },
+        "candidate": { "type": "object", "description": "Native RTCIceCandidateInit map" },
+        "micMuted": { "type": "boolean" },
+        "camMuted": { "type": "boolean" },
+        "screenSharing": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callId", "senderId", "kind", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public profile, hybrid professional data, verified badges, and E2EE public key."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Owner-only PII (email) and private call preferences."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "1:1 conversation documents scoped to two participants."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedMessage" },
+      "description": "End-to-end encrypted messages and attachment metadata."
+    },
+    "/conversations/{conversationId}/messages/{messageId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AttachmentChunk" },
+      "description": "Encrypted attachment byte chunks scoped to conversation members."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupCommunity" },
+      "description": "Groups and public Communities with photo, members, and shared group AES key."
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Encrypted group/community messages."
+    },
+    "/groups/{groupId}/messages/{messageId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AttachmentChunk" },
+      "description": "Encrypted group attachment chunks."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "1:1 and multi-party call signaling sessions visible to participants."
+    },
+    "/calls/{callId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "Serverless WebRTC offer/answer/ICE signaling subcollection scoped to active call participants."
+    }
+  }
+}
