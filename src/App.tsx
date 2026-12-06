@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Bell,
   CircleDot,
   Globe,
   Lock,
@@ -22,6 +23,7 @@ import {
   Moon,
   MoreVertical,
   Phone,
+  PhoneMissed,
   Plus,
   QrCode,
   Search,
@@ -29,6 +31,7 @@ import {
   Sun,
   UserCircle2,
   Users,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -84,6 +87,29 @@ import {
   updateUserProfileDocs,
 } from './lib/realtimeClient';
 import { setPwaCallBusy } from './lib/pwaUpdater';
+import { formatMessagePreviewText } from './lib/gifLibrary';
+import {
+  AirHubNotificationData,
+  clearNotificationsByTag,
+  DEFAULT_NOTIFICATION_PREFS,
+  deliverPushNotification,
+  dismissPushPromptBanner,
+  evaluateAlertCycle,
+  evaluateDailyMissedCallReminders,
+  getUnseenMissedCalls,
+  loadNotificationPrefs,
+  loadRoomLastReadMap,
+  markMissedCallsSeen,
+  MissedCallRecord,
+  NotificationPrefs,
+  recordUnreadMessageTimestamp,
+  requestPushNotificationPermission,
+  saveRoomLastReadMap,
+  shouldShowPushPromptBanner,
+  syncMissedCallsRegistry,
+  updatePwaAppBadge,
+} from './lib/notificationEngine';
+import { playMessageNotificationChime } from './lib/ringtoneEngine';
 import { AirHubLogo } from './components/AirHubLogo';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatList } from './components/ChatList';
@@ -201,7 +227,14 @@ export default function App() {
   const [groupTypingByGroup, setGroupTypingByGroup] = useState<
     Record<string, Record<string, { name: string; until: number }>>
   >({});
-  const [unreadByPeer, setUnreadByPeer] = useState<Record<string, number>>({});
+  const [roomLastReadMap, setRoomLastReadMap] = useState<Record<string, number>>({});
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(
+    DEFAULT_NOTIFICATION_PREFS
+  );
+  const [unseenMissedCalls, setUnseenMissedCalls] = useState<MissedCallRecord[]>([]);
+  const [showPushBanner, setShowPushBanner] = useState<boolean>(() =>
+    shouldShowPushPromptBanner()
+  );
 
   const [callerCalls, setCallerCalls] = useState<CallSessionDoc[]>([]);
   const [calleeCalls, setCalleeCalls] = useState<CallSessionDoc[]>([]);
@@ -253,6 +286,10 @@ export default function App() {
   const aesKeyCacheRef = useRef<Map<string, CryptoKey>>(new Map());
   const importedKeysRef = useRef<Map<string, CryptoKey>>(new Map());
   const deepLinkHandledRef = useRef<boolean>(false);
+  const sessionBootEpochRef = useRef<number>(Date.now());
+  const seenLiveMsgIdsRef = useRef<Set<string>>(new Set());
+  const msgNotifArmedAtRef = useRef<number>(Date.now() + 2500);
+  const notifiedCallIdsRef = useRef<Set<string>>(new Set());
   const [typingClockMs, setTypingClockMs] = useState<number>(() => Date.now());
 
   const isSuperAdmin = isSuperAdminEmail(firebaseUser?.email);
@@ -280,12 +317,21 @@ export default function App() {
       setFirebaseUser(user);
       setAuthReady(true);
       if (user) {
+        sessionBootEpochRef.current = Date.now();
+        msgNotifArmedAtRef.current = Date.now() + 2500;
+        seenLiveMsgIdsRef.current.clear();
+        notifiedCallIdsRef.current.clear();
+        setRoomLastReadMap(loadRoomLastReadMap(user.uid));
+        setNotificationPrefs(loadNotificationPrefs(user.uid));
+        setUnseenMissedCalls(getUnseenMissedCalls(user.uid));
         void testConnection();
       } else {
         clearDerivedKeyCache();
         clearDecryptedAttachmentCache();
         aesKeyCacheRef.current.clear();
         importedKeysRef.current.clear();
+        seenLiveMsgIdsRef.current.clear();
+        notifiedCallIdsRef.current.clear();
         autoGoldSyncedRef.current = false;
         deepLinkHandledRef.current = false;
         typingTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
@@ -313,13 +359,15 @@ export default function App() {
         setOnlineAccounts([]);
         setTypingByAccount({});
         setGroupTypingByGroup({});
-        setUnreadByPeer({});
+        setRoomLastReadMap({});
+        setUnseenMissedCalls([]);
         setCallerCalls([]);
         setCalleeCalls([]);
         setParticipantCalls([]);
         setSelectedPeerId('');
         setSelectedGroupId('');
         setAdminOpen(false);
+        void updatePwaAppBadge(0);
         realtimeClient.setAccount(null);
       }
     });
@@ -629,16 +677,51 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid]);
 
-  // Handle ?u=handle deep link from QR share codes
+  // Handle ?u=handle, ?chat=uid, ?group=id, ?section=calls deep links & notification clicks
   useEffect(() => {
-    if (deepLinkHandledRef.current || !ownProfile || profiles.length === 0) return;
+    if (deepLinkHandledRef.current || !ownProfile) return;
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const target = params.get('u');
-    if (!target) {
+    const chatParam = params.get('chat');
+    const groupParam = params.get('group');
+    const sectionParam = params.get('section');
+
+    if (!target && !chatParam && !groupParam && !sectionParam) {
       deepLinkHandledRef.current = true;
       return;
     }
+
+    if (sectionParam === 'calls') {
+      deepLinkHandledRef.current = true;
+      setSelectedPeerId('');
+      setSelectedGroupId('');
+      setActiveSection('calls');
+      markMissedCallsSeen(ownProfile.uid);
+      setUnseenMissedCalls([]);
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (groupParam) {
+      deepLinkHandledRef.current = true;
+      setSelectedPeerId('');
+      setSelectedGroupId(groupParam);
+      setActiveSection('chats');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (chatParam) {
+      deepLinkHandledRef.current = true;
+      setSelectedGroupId('');
+      setSelectedPeerId(chatParam);
+      setActiveSection('chats');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (!target || profiles.length === 0) return;
     const clean = target.replace(/^@/, '').toLowerCase();
     const match = profiles.find(
       (p) =>
@@ -1514,10 +1597,374 @@ export default function App() {
       .map((entry) => entry.name);
   }, [groupTypingByGroup, activeGroup]);
 
+  const markRoomAsRead = (roomKey: string) => {
+    if (!currentUser) return;
+    const now = Date.now();
+    setRoomLastReadMap((prev) => {
+      if ((prev[roomKey] || 0) >= now - 400) return prev;
+      const next = { ...prev, [roomKey]: now };
+      saveRoomLastReadMap(currentUser.uid, next);
+      return next;
+    });
+  };
+
+  const handleNotificationNavigation = (data: AirHubNotificationData) => {
+    if (!currentUser) return;
+    if (data.kind === 'missed-call') {
+      markMissedCallsSeen(currentUser.uid, data.missedCallIds);
+      setUnseenMissedCalls(getUnseenMissedCalls(currentUser.uid));
+      setSelectedPeerId('');
+      setSelectedGroupId('');
+      setActiveSection('calls');
+      return;
+    }
+    if (data.peerUid) {
+      setSelectedGroupId('');
+      setSelectedPeerId(data.peerUid);
+      setActiveSection('chats');
+      markRoomAsRead(`peer:${data.peerUid}`);
+      return;
+    }
+    if (data.groupId) {
+      setSelectedPeerId('');
+      setSelectedGroupId(data.groupId);
+      setActiveSection('chats');
+      markRoomAsRead(`group:${data.groupId}`);
+      return;
+    }
+    if (data.section) {
+      setSelectedPeerId('');
+      setSelectedGroupId('');
+      setActiveSection(data.section);
+    }
+  };
+
+  const unreadByPeer = useMemo(() => {
+    if (!currentUser) return {};
+    const counts: Record<string, number> = {};
+    for (const m of decryptedMessages) {
+      if (m.senderId === currentUser.uid) continue;
+      if (blockedUids.includes(m.senderId)) continue;
+      if (activePeer?.uid === m.senderId && !activeGroup) continue;
+      const cutoff = roomLastReadMap[`peer:${m.senderId}`] ?? sessionBootEpochRef.current;
+      if (m.createdAtMs > cutoff) {
+        counts[m.senderId] = (counts[m.senderId] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [decryptedMessages, currentUser, blockedUids, activePeer?.uid, activeGroup, roomLastReadMap]);
+
+  const unreadByGroup = useMemo(() => {
+    if (!currentUser) return {};
+    const counts: Record<string, number> = {};
+    for (const m of decryptedGroupMessages) {
+      if (m.senderId === currentUser.uid) continue;
+      if (activeGroup?.id === m.groupId) continue;
+      const cutoff = roomLastReadMap[`group:${m.groupId}`] ?? sessionBootEpochRef.current;
+      if (m.createdAtMs > cutoff) {
+        counts[m.groupId] = (counts[m.groupId] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [decryptedGroupMessages, currentUser, activeGroup?.id, roomLastReadMap]);
+
   const totalUnreadCount = useMemo(
-    () => Object.values(unreadByPeer).reduce((acc, n) => acc + (n || 0), 0),
-    [unreadByPeer]
+    () =>
+      Object.values(unreadByPeer).reduce((acc, n) => acc + (n || 0), 0) +
+      Object.values(unreadByGroup).reduce((acc, n) => acc + (n || 0), 0),
+    [unreadByPeer, unreadByGroup]
   );
+
+  // Mark currently open chat/group as read automatically while visible
+  useEffect(() => {
+    if (!currentUser) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (activePeer && !activeGroup) {
+      markRoomAsRead(`peer:${activePeer.uid}`);
+      void clearNotificationsByTag(`airhub-msg-${activePeer.uid}`);
+    } else if (activeGroup) {
+      markRoomAsRead(`group:${activeGroup.id}`);
+      void clearNotificationsByTag(`airhub-grp-${activeGroup.id}`);
+    }
+  }, [
+    currentUser?.uid,
+    activePeer?.uid,
+    activeGroup?.id,
+    decryptedMessages.length,
+    decryptedGroupMessages.length,
+  ]);
+
+  // Update PWA App Icon Badge
+  useEffect(() => {
+    void updatePwaAppBadge(totalUnreadCount + unseenMissedCalls.length);
+  }, [totalUnreadCount, unseenMissedCalls.length]);
+
+  // Listen to Service Worker notification clicks
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (evt: MessageEvent) => {
+      const payload = evt.data as
+        | { type?: string; data?: AirHubNotificationData; action?: string }
+        | undefined;
+      if (!payload || payload.type !== 'AIRHUB_NOTIFICATION_CLICK' || !payload.data) return;
+      if (payload.action === 'mark-seen' && currentUser && payload.data.kind === 'missed-call') {
+        markMissedCallsSeen(currentUser.uid, payload.data.missedCallIds);
+        setUnseenMissedCalls(getUnseenMissedCalls(currentUser.uid));
+        return;
+      }
+      handleNotificationNavigation(payload.data);
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [currentUser?.uid]);
+
+  // Live Browser & PWA Push Notifications on incoming 1:1 & Group Messages
+  useEffect(() => {
+    if (!currentUser) return;
+    const now = Date.now();
+    const armed = now >= msgNotifArmedAtRef.current;
+
+    for (const m of decryptedMessages) {
+      if (seenLiveMsgIdsRef.current.has(m.id)) continue;
+      seenLiveMsgIdsRef.current.add(m.id);
+
+      if (!armed) continue;
+      if (m.senderId === currentUser.uid) continue;
+      if (blockedUids.includes(m.senderId)) continue;
+      if (m.decryptionError) continue;
+
+      recordUnreadMessageTimestamp(currentUser.uid, m.createdAtMs);
+
+      const viewingThisChat =
+        activePeer?.uid === m.senderId &&
+        !activeGroup &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus();
+
+      if (!viewingThisChat && notificationPrefs.messagePushEnabled) {
+        const sender = mergedProfiles.find((p) => p.uid === m.senderId);
+        const body = m.attachment
+          ? `Sent ${m.attachment.fileName}`
+          : formatMessagePreviewText(m.text);
+
+        void deliverPushNotification(
+          {
+            title: sender?.displayName || 'New Encrypted Message',
+            body: body || 'New message',
+            tag: `airhub-msg-${m.senderId}`,
+            renotify: true,
+            vibrate: notificationPrefs.vibrationEnabled ? [140, 60, 140] : undefined,
+            silent: !notificationPrefs.soundEnabled,
+            data: {
+              kind: 'message',
+              peerUid: m.senderId,
+              section: 'chats',
+              url: `/?chat=${encodeURIComponent(m.senderId)}`,
+            },
+          },
+          handleNotificationNavigation
+        );
+        playMessageNotificationChime(
+          notificationPrefs.soundEnabled,
+          notificationPrefs.vibrationEnabled
+        );
+      }
+    }
+
+    for (const gm of decryptedGroupMessages) {
+      if (seenLiveMsgIdsRef.current.has(gm.id)) continue;
+      seenLiveMsgIdsRef.current.add(gm.id);
+
+      if (!armed) continue;
+      if (gm.senderId === currentUser.uid) continue;
+      if (gm.decryptionError) continue;
+
+      recordUnreadMessageTimestamp(currentUser.uid, gm.createdAtMs);
+
+      const viewingThisGroup =
+        activeGroup?.id === gm.groupId &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        document.hasFocus();
+
+      if (!viewingThisGroup && notificationPrefs.groupPushEnabled) {
+        const grp = allGroups.find((g) => g.id === gm.groupId);
+        const preview = gm.attachment
+          ? `Sent ${gm.attachment.fileName}`
+          : formatMessagePreviewText(gm.text);
+
+        void deliverPushNotification(
+          {
+            title: grp ? `${gm.senderName} · ${grp.name}` : gm.senderName,
+            body: preview || 'New group message',
+            tag: `airhub-grp-${gm.groupId}`,
+            renotify: true,
+            vibrate: notificationPrefs.vibrationEnabled ? [140, 60, 140] : undefined,
+            silent: !notificationPrefs.soundEnabled,
+            data: {
+              kind: 'group-message',
+              groupId: gm.groupId,
+              section: 'chats',
+              url: `/?group=${encodeURIComponent(gm.groupId)}`,
+            },
+          },
+          handleNotificationNavigation
+        );
+        playMessageNotificationChime(
+          notificationPrefs.soundEnabled,
+          notificationPrefs.vibrationEnabled
+        );
+      }
+    }
+  }, [
+    currentUser?.uid,
+    decryptedMessages,
+    decryptedGroupMessages,
+    activePeer?.uid,
+    activeGroup?.id,
+    blockedUids,
+    mergedProfiles,
+    allGroups,
+    notificationPrefs,
+  ]);
+
+  // High-priority Push Notification for incoming 1:1 & Group Calls
+  useEffect(() => {
+    if (!currentUser || !activeCall || !remoteCallUser) return;
+    const isIncoming =
+      activeCall.status === 'ringing' &&
+      activeCall.callerId !== currentUser.uid &&
+      !(activeCall.activeParticipantIds || []).includes(currentUser.uid);
+
+    if (!isIncoming) {
+      void clearNotificationsByTag(`airhub-call-${activeCall.id}`);
+      return;
+    }
+
+    if (notifiedCallIdsRef.current.has(activeCall.id)) return;
+    notifiedCallIdsRef.current.add(activeCall.id);
+
+    if (notificationPrefs.callPushEnabled) {
+      const callerTitle = activeCall.groupName || remoteCallUser.displayName;
+      void deliverPushNotification(
+        {
+          title: `Incoming ${activeCall.mode === 'video' ? 'Video' : 'Voice'} Call`,
+          body: `${callerTitle} is calling you on AirHub`,
+          tag: `airhub-call-${activeCall.id}`,
+          requireInteraction: true,
+          renotify: true,
+          vibrate: notificationPrefs.vibrationEnabled
+            ? [500, 300, 500, 300, 500]
+            : undefined,
+          silent: !notificationPrefs.soundEnabled,
+          data: {
+            kind: 'call',
+            callId: activeCall.id,
+            section: 'calls',
+            url: '/?section=calls',
+          },
+        },
+        handleNotificationNavigation
+      );
+    }
+  }, [currentUser?.uid, activeCall, remoteCallUser, notificationPrefs]);
+
+  // Missed Calls Registry Sync (Once seen in Calls tab or notification, NEVER reminded again)
+  useEffect(() => {
+    if (!currentUser) return;
+    const byId = new Map<string, CallSessionDoc>();
+    for (const c of allCallHistory) byId.set(c.id, c);
+
+    const missedList = Array.from(byId.values())
+      .filter((c) => {
+        const isOutgoing = c.callerId === currentUser.uid;
+        return (
+          !isOutgoing &&
+          c.status === 'ended' &&
+          !(c.activeParticipantIds || []).includes(currentUser.uid)
+        );
+      })
+      .map((c) => {
+        const peer = mergedProfiles.find((p) => p.uid === c.callerId);
+        return {
+          callId: c.id,
+          title: c.groupName || peer?.displayName || 'Encrypted Caller',
+          mode: c.mode,
+          isGroupCall: Boolean(c.isGroupCall),
+          missedAtMs: c.updatedAt?.toMillis?.() || c.createdAt?.toMillis?.() || Date.now(),
+        };
+      });
+
+    const isViewingCalls = activeSection === 'calls' && !activePeer && !activeGroup;
+    syncMissedCallsRegistry(currentUser.uid, missedList, isViewingCalls);
+    if (isViewingCalls) {
+      markMissedCallsSeen(currentUser.uid);
+    }
+    setUnseenMissedCalls(getUnseenMissedCalls(currentUser.uid));
+  }, [
+    currentUser?.uid,
+    allCallHistory,
+    mergedProfiles,
+    activeSection,
+    activePeer?.uid,
+    activeGroup?.id,
+  ]);
+
+  // WhatsApp-style Hourly/Daily Message Cycle & Daily Missed-Call Reminder Loop
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const runChecks = async () => {
+      const unreadPeers = Object.keys(unreadByPeer).filter((k) => (unreadByPeer[k] || 0) > 0);
+      const unreadGroups = Object.keys(unreadByGroup).filter((k) => (unreadByGroup[k] || 0) > 0);
+      const newestUnread = decryptedMessages
+        .filter((m) => m.senderId !== currentUser.uid && (unreadByPeer[m.senderId] || 0) > 0)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+      const newestSender = newestUnread
+        ? mergedProfiles.find((p) => p.uid === newestUnread.senderId)?.displayName
+        : undefined;
+
+      await evaluateAlertCycle({
+        uid: currentUser.uid,
+        prefs: notificationPrefs,
+        totalUnreadCount,
+        unreadRoomCount: unreadPeers.length + unreadGroups.length,
+        newestUnreadSender: newestSender,
+        onClickInPage: handleNotificationNavigation,
+      });
+
+      await evaluateDailyMissedCallReminders({
+        uid: currentUser.uid,
+        prefs: notificationPrefs,
+        onClickInPage: handleNotificationNavigation,
+      });
+    };
+
+    void runChecks();
+    const timer = window.setInterval(() => void runChecks(), 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runChecks();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [
+    currentUser?.uid,
+    notificationPrefs,
+    totalUnreadCount,
+    unreadByPeer,
+    unreadByGroup,
+    decryptedMessages,
+    mergedProfiles,
+  ]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -1566,17 +2013,15 @@ export default function App() {
   const handleSelectPeer = (peerId: string) => {
     setSelectedGroupId('');
     setSelectedPeerId(peerId);
-    setUnreadByPeer((prev) => {
-      if (!prev[peerId]) return prev;
-      const copy = { ...prev };
-      delete copy[peerId];
-      return copy;
-    });
+    markRoomAsRead(`peer:${peerId}`);
+    void clearNotificationsByTag(`airhub-msg-${peerId}`);
   };
 
   const handleSelectGroup = (groupId: string) => {
     setSelectedPeerId('');
     setSelectedGroupId(groupId);
+    markRoomAsRead(`group:${groupId}`);
+    void clearNotificationsByTag(`airhub-grp-${groupId}`);
   };
 
   const handleStartChatFromDirectory = (peer: UserPublicProfile) => {
@@ -1876,11 +2321,15 @@ export default function App() {
     { id: 'chats', label: 'Chats', icon: MessageCircle, badge: totalUnreadCount },
     { id: 'updates', label: 'Updates', icon: CircleDot },
     { id: 'communities', label: 'Communities', icon: Users },
-    { id: 'calls', label: 'Calls', icon: Phone },
+    { id: 'calls', label: 'Calls', icon: Phone, badge: unseenMissedCalls.length },
   ];
 
   const handleDesktopNavClick = (section: PrimarySection) => {
     setActiveSection(section);
+    if (section === 'calls' && currentUser) {
+      markMissedCallsSeen(currentUser.uid);
+      setUnseenMissedCalls([]);
+    }
     if (section === 'account') {
       setSelectedPeerId('');
       setSelectedGroupId('');
@@ -2176,6 +2625,87 @@ export default function App() {
           </div>
         </header>
 
+        {/* Push Notification Prompt & Once-Seen Missed Call Reminder Banners */}
+        {showPushBanner && (
+          <div className="mx-3 mt-2 rounded-2xl bg-accent/80 border border-primary/20 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-4 h-4 text-primary shrink-0" />
+              <span className="text-xs font-medium truncate">
+                Enable push alerts for messages &amp; calls
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void requestPushNotificationPermission().then((res) => {
+                    setShowPushBanner(false);
+                    if (res === 'granted') {
+                      toast.success('Push notifications active for AirHub');
+                    } else if (res === 'denied') {
+                      toast.info('Notifications blocked — enable in site permissions');
+                    }
+                  });
+                }}
+                className="h-7 px-2.5 rounded-full bg-primary text-primary-foreground text-[11px] font-semibold cursor-pointer"
+              >
+                Enable
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dismissPushPromptBanner();
+                  setShowPushBanner(false);
+                }}
+                className="w-6 h-6 rounded-full hover:bg-background/50 grid place-items-center text-muted-foreground cursor-pointer"
+                aria-label="Dismiss push prompt"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {unseenMissedCalls.length > 0 && activeSection !== 'calls' && (
+          <div className="mx-3 mt-2 rounded-2xl bg-destructive/10 border border-destructive/25 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                markMissedCallsSeen(currentUser.uid);
+                setUnseenMissedCalls([]);
+                setSelectedPeerId('');
+                setSelectedGroupId('');
+                setActiveSection('calls');
+              }}
+              className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <PhoneMissed className="w-4 h-4 text-destructive shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-foreground truncate">
+                  {unseenMissedCalls.length === 1
+                    ? `Missed call from ${unseenMissedCalls[0].title}`
+                    : `${unseenMissedCalls.length} missed calls`}
+                </p>
+                <p className="text-[10px] text-muted-foreground truncate">
+                  Daily reminder · Tap to view (clears once seen)
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                markMissedCallsSeen(currentUser.uid);
+                setUnseenMissedCalls([]);
+              }}
+              className="w-6 h-6 rounded-full hover:bg-background/50 grid place-items-center text-muted-foreground shrink-0 cursor-pointer"
+              title="Mark seen"
+              aria-label="Mark missed calls seen"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Master Section Content (Animated Page Switcher) */}
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <AnimatePresence mode="wait" initial={false}>
@@ -2247,6 +2777,7 @@ export default function App() {
                   onlineAccounts={onlineAccounts}
                   typingByAccount={effectiveTypingByAccount}
                   unreadByPeer={unreadByPeer}
+                  unreadByGroup={unreadByGroup}
                   blockedUids={blockedUids}
                   activeStatusAuthorIds={activeStatusAuthorIds}
                   activePeerId={activePeer?.uid || ''}
@@ -2288,7 +2819,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 whileTap={{ scale: 0.92 }}
-                onClick={() => setActiveSection(item.id)}
+                onClick={() => {
+                  setActiveSection(item.id);
+                  if (item.id === 'calls' && currentUser) {
+                    markMissedCallsSeen(currentUser.uid);
+                    setUnseenMissedCalls([]);
+                  }
+                }}
                 className="flex-1 flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer"
               >
                 <span
@@ -2543,6 +3080,7 @@ export default function App() {
             onOpenMediaPermissions={() =>
               setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
             }
+            onNotificationPrefsChanged={(prefs) => setNotificationPrefs(prefs)}
             onKeysUpdated={(pk) => {
               setMyPrivateKey(pk);
               if (firebaseUser) {
@@ -2657,6 +3195,7 @@ export default function App() {
               contacts={contacts}
               initialAudioDeviceId={selectedMediaDevices.audioDeviceId}
               initialVideoDeviceId={selectedMediaDevices.videoDeviceId}
+              notificationPrefs={notificationPrefs}
               onAccept={(id) => void handleRequestCallAccept(id)}
               onHangup={(c) => void leaveMultiCallSessionDoc(c, currentUser.uid)}
             />

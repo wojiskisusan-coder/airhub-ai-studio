@@ -20,7 +20,7 @@ export default defineConfig(({ command }) => {
       VitePWA({
         registerType: 'autoUpdate',
         useCredentials: true,
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'sw-notifications.js'],
         manifest: {
           id: '/',
           name: 'AirHub',
@@ -58,6 +58,7 @@ export default defineConfig(({ command }) => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
+          importScripts: isBuild ? ['/sw-notifications.js'] : undefined,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [

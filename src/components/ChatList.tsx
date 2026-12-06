@@ -32,6 +32,7 @@ interface ChatListProps {
   onlineAccounts: string[];
   typingByAccount: Record<string, string | null>;
   unreadByPeer: Record<string, number>;
+  unreadByGroup?: Record<string, number>;
   blockedUids: string[];
   activeStatusAuthorIds?: string[];
   activePeerId: string;
@@ -68,6 +69,7 @@ export const ChatList: React.FC<ChatListProps> = ({
   onlineAccounts,
   typingByAccount,
   unreadByPeer,
+  unreadByGroup = {},
   blockedUids,
   activeStatusAuthorIds = [],
   activePeerId,
@@ -195,7 +197,7 @@ export const ChatList: React.FC<ChatListProps> = ({
     return groups
       .filter((g) => g.memberIds.includes(me.uid))
       .filter((g) => {
-        if (filterChip === 'unread') return false;
+        if (filterChip === 'unread' && (unreadByGroup[g.id] || 0) === 0) return false;
         if (filterChip === 'verified') return false;
         if (!q) return true;
         return (
@@ -212,11 +214,13 @@ export const ChatList: React.FC<ChatListProps> = ({
           a.name.localeCompare(b.name)
         );
       });
-  }, [groups, me.uid, searchQuery, filterChip, pinnedIds]);
+  }, [groups, me.uid, searchQuery, filterChip, pinnedIds, unreadByGroup]);
 
   const totalUnreadChats = useMemo(
-    () => Object.values(unreadByPeer).filter((n) => n > 0).length,
-    [unreadByPeer]
+    () =>
+      Object.values(unreadByPeer).filter((n) => n > 0).length +
+      Object.values(unreadByGroup).filter((n) => n > 0).length,
+    [unreadByPeer, unreadByGroup]
   );
 
   return (
@@ -297,6 +301,7 @@ export const ChatList: React.FC<ChatListProps> = ({
             {myGroups.map((g) => {
               const selected = activeGroupId === g.id;
               const isPinned = pinnedIds.includes(g.id);
+              const groupUnread = unreadByGroup[g.id] || 0;
               const timeStr = formatRowTime(g.updatedAt?.toMillis?.() || 0);
               return (
                 <div
@@ -329,7 +334,11 @@ export const ChatList: React.FC<ChatListProps> = ({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-[15px] truncate">{g.name}</span>
-                      <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                      <span
+                        className={`text-[11px] tabular-nums shrink-0 ${
+                          groupUnread > 0 ? 'text-primary font-semibold' : 'text-muted-foreground'
+                        }`}
+                      >
                         {timeStr || `${g.memberIds.length}m`}
                       </span>
                     </div>
@@ -342,18 +351,25 @@ export const ChatList: React.FC<ChatListProps> = ({
                         )}
                         <span className="truncate">{g.lastMessagePreview || 'Encrypted room'}</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => togglePin(g.id, e)}
-                        title={isPinned ? 'Unpin room' : 'Pin room'}
-                        className={`p-1 rounded-full transition-opacity cursor-pointer shrink-0 ${
-                          isPinned
-                            ? 'text-primary opacity-100'
-                            : 'text-muted-foreground opacity-0 group-hover:opacity-80'
-                        }`}
-                      >
-                        <Pin className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => togglePin(g.id, e)}
+                          title={isPinned ? 'Unpin room' : 'Pin room'}
+                          className={`p-1 rounded-full transition-opacity cursor-pointer shrink-0 ${
+                            isPinned
+                              ? 'text-primary opacity-100'
+                              : 'text-muted-foreground opacity-0 group-hover:opacity-80'
+                          }`}
+                        >
+                          <Pin className="w-3.5 h-3.5" />
+                        </button>
+                        {groupUnread > 0 && (
+                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-primary-foreground text-[11px] font-bold grid place-items-center tabular-nums">
+                            {groupUnread}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

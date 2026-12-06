@@ -1,23 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
+  BellRing,
   Briefcase,
   Building2,
   Camera,
   Check,
+  Clock,
   Copy,
   Download,
   KeyRound,
   LogOut,
   Moon,
+  Music,
   Palette,
+  PhoneMissed,
   Plus,
   RefreshCw,
   Settings,
   ShieldCheck,
   Sparkles,
   Sun,
+  Trash2,
   Upload,
   User as UserIcon,
+  Vibrate,
+  Volume2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -45,6 +53,26 @@ import {
   uploadCustomAvatar,
 } from '../lib/realtimeClient';
 import { checkForAppUpdateNow, getAppBuildId } from '../lib/pwaUpdater';
+import {
+  AlertCycleFrequency,
+  AlertCycleMode,
+  deliverPushNotification,
+  evaluateAlertCycle,
+  getNotificationPermissionState,
+  loadNotificationPrefs,
+  NotificationPrefs,
+  requestPushNotificationPermission,
+  saveNotificationPrefs,
+} from '../lib/notificationEngine';
+import {
+  clearCustomRingtone,
+  loadCustomRingtone,
+  playRingtonePreview,
+  RINGTONE_PRESETS,
+  RingtonePreset,
+  saveCustomRingtoneFile,
+  stopRingtonePreview,
+} from '../lib/ringtoneEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
@@ -69,6 +97,7 @@ interface SettingsDialogProps {
   onThemeChange: (theme: AirHubThemeId) => void;
   onToggleColorMode?: () => void;
   onOpenMediaPermissions: () => void;
+  onNotificationPrefsChanged?: (prefs: NotificationPrefs) => void;
   onKeysUpdated: (privateKey: CryptoKey) => void;
   onSignOut: () => void;
 }
@@ -85,6 +114,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onThemeChange,
   onToggleColorMode,
   onOpenMediaPermissions,
+  onNotificationPrefsChanged,
   onKeysUpdated,
   onSignOut,
 }) => {
@@ -118,9 +148,17 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [showRestoreBox, setShowRestoreBox] = useState(false);
   const [restoreText, setRestoreText] = useState('');
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() =>
+    loadNotificationPrefs(me.uid)
+  );
+  const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
+  const [storedRingtoneName, setStoredRingtoneName] = useState<string>('');
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const keyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const ringtoneInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -141,8 +179,63 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setRelayOnlyMode(privateSettings.relayOnlyMode);
       setAutoReconnect(privateSettings.autoReconnect);
       setShowRestoreBox(false);
+      setNotifPrefs(loadNotificationPrefs(me.uid));
+      setPermState(getNotificationPermissionState());
+      void loadCustomRingtone(me.uid).then((rec) => {
+        setStoredRingtoneName(rec?.name || '');
+      });
+    } else {
+      stopRingtonePreview();
     }
   }, [open, me, privateSettings, activeTheme]);
+
+  const updateNotifPref = (patch: Partial<NotificationPrefs>) => {
+    setNotifPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveNotificationPrefs(me.uid, next);
+      onNotificationPrefsChanged?.(next);
+      return next;
+    });
+  };
+
+  const handleRequestPush = async () => {
+    const res = await requestPushNotificationPermission();
+    setPermState(res);
+    if (res === 'granted') {
+      toast.success('Push notifications enabled for AirHub');
+      void deliverPushNotification({
+        title: 'AirHub Push Alerts Ready',
+        body: 'You will now receive instant alerts for new messages, cycles, and calls.',
+        tag: 'airhub-push-ready',
+        data: { kind: 'message', section: 'chats', url: '/' },
+      });
+    } else if (res === 'denied') {
+      toast.error('Notifications blocked in browser settings — allow them in site permissions.');
+    } else {
+      toast.info('Notifications are not supported in this browser.');
+    }
+  };
+
+  const handleRingtoneUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      toast.error('Please pick an audio file smaller than 12 MB');
+      return;
+    }
+    try {
+      const saved = await saveCustomRingtoneFile(me.uid, file);
+      setStoredRingtoneName(saved.name);
+      updateNotifPref({
+        ringtonePreset: 'device-custom',
+        customRingtoneName: saved.name,
+      });
+      toast.success(`Loaded device ringtone: ${saved.name}`);
+    } catch {
+      toast.error('Unable to save device ringtone');
+    }
+  };
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -647,6 +740,259 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 className="accent-primary w-4 h-4"
               />
             </label>
+          </section>
+
+          {/* Push Notifications, WhatsApp Alert Cycle, Missed Call Reminder & Device Ringtone */}
+          <section className="rounded-2xl liquid-glass-card p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <BellRing className="w-4 h-4 text-primary" />
+                <span>Notifications, Cycle &amp; Ringtone</span>
+              </div>
+              <span
+                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                  permState === 'granted'
+                    ? 'bg-emerald-500/15 text-emerald-500'
+                    : permState === 'denied'
+                    ? 'bg-destructive/15 text-destructive'
+                    : 'bg-amber-500/15 text-amber-500'
+                }`}
+              >
+                {permState === 'granted'
+                  ? 'Push Active'
+                  : permState === 'denied'
+                  ? 'Blocked'
+                  : permState === 'unsupported'
+                  ? 'Unsupported'
+                  : 'Needs Permission'}
+              </span>
+            </div>
+
+            {permState !== 'granted' && permState !== 'unsupported' && (
+              <Button
+                type="button"
+                size="sm"
+                className="w-full h-9 gradient-brand text-primary-foreground"
+                onClick={() => void handleRequestPush()}
+              >
+                <Bell className="w-3.5 h-3.5 mr-1.5" />
+                Enable Browser &amp; PWA Push Notifications
+              </Button>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground cursor-pointer min-h-[30px]">
+                <span>Direct &amp; group message push alerts</span>
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.messagePushEnabled}
+                  onChange={(e) =>
+                    updateNotifPref({
+                      messagePushEnabled: e.target.checked,
+                      groupPushEnabled: e.target.checked,
+                    })
+                  }
+                  className="accent-primary w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground cursor-pointer min-h-[30px]">
+                <span className="flex items-center gap-1.5">
+                  <Vibrate className="w-3.5 h-3.5 text-primary" />
+                  Call &amp; message vibrations
+                </span>
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.vibrationEnabled}
+                  onChange={(e) => updateNotifPref({ vibrationEnabled: e.target.checked })}
+                  className="accent-primary w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground cursor-pointer min-h-[30px]">
+                <span className="flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5 text-primary" />
+                  Ringtone &amp; alert sound
+                </span>
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.soundEnabled}
+                  onChange={(e) => updateNotifPref({ soundEnabled: e.target.checked })}
+                  className="accent-primary w-4 h-4"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground cursor-pointer min-h-[30px]">
+                <span className="flex items-center gap-1.5">
+                  <PhoneMissed className="w-3.5 h-3.5 text-primary" />
+                  Daily missed-call reminder (until seen once)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={notifPrefs.missedCallDailyReminder}
+                  onChange={(e) =>
+                    updateNotifPref({ missedCallDailyReminder: e.target.checked })
+                  }
+                  className="accent-primary w-4 h-4"
+                />
+              </label>
+            </div>
+
+            {/* WhatsApp-like Message Alert Cycle */}
+            <div className="rounded-xl bg-secondary/60 border border-border/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Clock className="w-3.5 h-3.5 text-primary" />
+                  <span>Message Alert Cycle</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void evaluateAlertCycle({
+                      uid: me.uid,
+                      prefs: notifPrefs,
+                      totalUnreadCount: 0,
+                      unreadRoomCount: 0,
+                      force: true,
+                    }).then((res) => {
+                      toast.success(
+                        res
+                          ? `Cycle check sent (${res === 'unread' ? 'Unread alert' : 'Quiet check-in'})`
+                          : 'Turn on Hourly or Daily cycle to test'
+                      );
+                    });
+                  }}
+                  className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  Test Cycle
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'off', label: 'Off' },
+                    { id: 'hourly', label: 'Hourly' },
+                    { id: 'daily', label: 'Daily' },
+                  ] as Array<{ id: AlertCycleFrequency; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateNotifPref({ cycleFrequency: opt.id })}
+                    className={`h-8 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      notifPrefs.cycleFrequency === opt.id
+                        ? 'border-primary bg-primary/15 text-foreground'
+                        : 'border-border bg-background/60 text-muted-foreground'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {notifPrefs.cycleFrequency !== 'off' && (
+                <select
+                  value={notifPrefs.cycleMode}
+                  onChange={(e) =>
+                    updateNotifPref({ cycleMode: e.target.value as AlertCycleMode })
+                  }
+                  className="w-full h-9 rounded-lg border border-border bg-background/80 px-2.5 text-xs"
+                >
+                  <option value="both">
+                    Both: Unread alerts &amp; quiet check-in when none arrived
+                  </option>
+                  <option value="unread-only">Remind only when unread messages wait</option>
+                  <option value="quiet-only">Alert only when no unread arrived</option>
+                </select>
+              )}
+            </div>
+
+            {/* Device Ringtone Picker & Presets */}
+            <div className="rounded-xl bg-secondary/60 border border-border/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Music className="w-3.5 h-3.5 text-primary" />
+                  <span>Call Ringtone</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void playRingtonePreview(
+                      me.uid,
+                      notifPrefs.ringtonePreset,
+                      notifPrefs.vibrationEnabled
+                    )
+                  }
+                  className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  Preview &amp; Vibrate
+                </button>
+              </div>
+
+              <select
+                value={notifPrefs.ringtonePreset}
+                onChange={(e) =>
+                  updateNotifPref({ ringtonePreset: e.target.value as RingtonePreset })
+                }
+                className="w-full h-9 rounded-lg border border-border bg-background/80 px-2.5 text-xs"
+              >
+                {RINGTONE_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.id === 'device-custom' && storedRingtoneName
+                      ? ` (${storedRingtoneName})`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="flex-1 h-9 text-xs"
+                  onClick={() => ringtoneInputRef.current?.click()}
+                >
+                  <Upload className="w-3.5 h-3.5 mr-1.5" />
+                  {storedRingtoneName ? 'Change Device Audio' : "Pick Device's Own Ringtone"}
+                </Button>
+                {storedRingtoneName && (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="h-9 w-9 text-destructive"
+                    title="Remove custom ringtone"
+                    onClick={() => {
+                      void clearCustomRingtone(me.uid).then(() => {
+                        setStoredRingtoneName('');
+                        updateNotifPref({
+                          ringtonePreset: 'classic-bell',
+                          customRingtoneName: undefined,
+                        });
+                        toast.success('Removed custom device ringtone');
+                      });
+                    }}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
+                )}
+                <input
+                  ref={ringtoneInputRef}
+                  type="file"
+                  accept="audio/*"
+                  onChange={handleRingtoneUpload}
+                  className="hidden"
+                />
+              </div>
+              {storedRingtoneName && (
+                <p className="text-[11px] text-muted-foreground truncate">
+                  Active file: {storedRingtoneName}
+                </p>
+              )}
+            </div>
           </section>
 
           {/* E2EE Key Backup */}

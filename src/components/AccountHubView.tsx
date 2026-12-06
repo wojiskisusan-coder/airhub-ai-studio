@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BellRing,
   Camera,
   ChevronRight,
   Copy,
@@ -239,6 +240,21 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
                 <p className="text-sm font-semibold">Share Profile QR Code</p>
                 <p className="text-xs text-muted-foreground">
                   Invite contacts or connect using a handle code
+                </p>
+              </div>
+              <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="w-full min-h-[58px] px-4 py-3 flex items-center gap-3.5 hover:bg-secondary/60 text-left transition-colors cursor-pointer"
+            >
+              <BellRing className="w-5 h-5 text-primary shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold">Notifications, Alert Cycle &amp; Ringtone</p>
+                <p className="text-xs text-muted-foreground">
+                  Push alerts, hourly/daily message cycle, call vibration &amp; ringtone
                 </p>
               </div>
               <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />

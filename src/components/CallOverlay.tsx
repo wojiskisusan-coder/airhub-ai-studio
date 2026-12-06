@@ -40,6 +40,14 @@ import {
   inviteParticipantToCallDoc,
   updateCallRelayDoc,
 } from '../lib/realtimeClient';
+import {
+  loadNotificationPrefs,
+  NotificationPrefs,
+} from '../lib/notificationEngine';
+import {
+  startIncomingCallRing,
+  stopIncomingCallRing,
+} from '../lib/ringtoneEngine';
 import { AirHubLogo } from './AirHubLogo';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
@@ -53,6 +61,7 @@ interface CallOverlayProps {
   contacts: UserPublicProfile[];
   initialAudioDeviceId?: string;
   initialVideoDeviceId?: string;
+  notificationPrefs?: NotificationPrefs;
   onAccept: (callId: string) => void;
   onHangup: (call: CallSessionDoc) => void;
 }
@@ -207,6 +216,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   contacts,
   initialAudioDeviceId = '',
   initialVideoDeviceId = '',
+  notificationPrefs,
   onAccept,
   onHangup,
 }) => {
@@ -245,6 +255,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [deviceWarning, setDeviceWarning] = useState<string | null>(null);
   const [invitingUid, setInvitingUid] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [ringAutoplayBlocked, setRingAutoplayBlocked] = useState(false);
+  const [ringRetryTick, setRingRetryTick] = useState(0);
   const [devices, setDevices] = useState<MediaDeviceChoices>({
     cameras: [],
     microphones: [],
@@ -289,6 +301,48 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     }, 1000);
     return () => window.clearInterval(id);
   }, [call.status, call.id]);
+
+  useEffect(() => {
+    if (!isIncomingRinging) {
+      stopIncomingCallRing();
+      setRingAutoplayBlocked(false);
+      return;
+    }
+
+    let cancelled = false;
+    let cleanupFn: (() => void) | null = null;
+    const activePrefs = notificationPrefs || loadNotificationPrefs(currentUser.uid);
+
+    void startIncomingCallRing({
+      uid: currentUser.uid,
+      preset: activePrefs.ringtonePreset,
+      soundEnabled: activePrefs.soundEnabled,
+      vibrationEnabled: activePrefs.vibrationEnabled,
+      onAutoplayBlocked: (blocked) => {
+        if (!cancelled) setRingAutoplayBlocked(blocked);
+      },
+    }).then((stop) => {
+      if (cancelled) {
+        stop();
+      } else {
+        cleanupFn = stop;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      cleanupFn?.();
+      stopIncomingCallRing();
+    };
+  }, [
+    isIncomingRinging,
+    call.id,
+    currentUser.uid,
+    ringRetryTick,
+    notificationPrefs?.ringtonePreset,
+    notificationPrefs?.soundEnabled,
+    notificationPrefs?.vibrationEnabled,
+  ]);
 
   useEffect(() => {
     if (isIncomingRinging) return;
@@ -577,6 +631,16 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <Lock className="w-3.5 h-3.5 text-emerald-400" />
             <span>Zero-trust P2P verification</span>
           </p>
+          {ringAutoplayBlocked && (
+            <button
+              type="button"
+              onClick={() => setRingRetryTick((t) => t + 1)}
+              className="mt-4 inline-flex items-center gap-2 rounded-full bg-white/14 hover:bg-white/20 border border-white/20 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              <Volume2 className="w-4 h-4 text-emerald-400" />
+              <span>Tap to play ringtone &amp; vibrate</span>
+            </button>
+          )}
         </div>
 
         <div className="w-full max-w-xs grid grid-cols-2 gap-3 pb-6">
