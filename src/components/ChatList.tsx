@@ -19,6 +19,7 @@ import {
   UserPublicProfile,
 } from '../types/chat';
 import { makeConversationId } from '../lib/firebase';
+import { formatMessagePreviewText } from '../lib/gifLibrary';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 
@@ -262,7 +263,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                 key={chip.id}
                 type="button"
                 onClick={() => setFilterChip(chip.id)}
-                className={`h-8 px-3.5 rounded-full text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                className={`h-8 px-3.5 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer shrink-0 ${
                   active
                     ? 'bg-accent text-accent-foreground'
                     : 'bg-secondary/80 text-muted-foreground hover:text-foreground'
@@ -309,7 +310,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                       onSelectGroup(g.id);
                     }
                   }}
-                  className={`group w-full min-h-[64px] rounded-2xl text-left px-2.5 py-2 flex items-center gap-3 transition-colors cursor-pointer ${
+                  className={`group w-full min-h-[64px] rounded-2xl text-left px-2.5 py-2 flex items-center gap-3 transition-all active:scale-[0.985] cursor-pointer ${
                     selected
                       ? 'bg-secondary'
                       : 'hover:bg-secondary/60'
@@ -410,7 +411,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                         : lastMsg.attachment.fileName
                       : lastMsg.decryptionError
                       ? 'Encrypted message'
-                      : lastMsg.text
+                      : formatMessagePreviewText(lastMsg.text)
                     : peer.company
                     ? `${peer.role ? `${peer.role} · ` : ''}${peer.company}`
                     : peer.bio || peer.handle;
@@ -427,7 +428,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                           onSelect(peer.uid);
                         }
                       }}
-                      className={`group w-full min-h-[68px] rounded-2xl text-left px-2.5 py-2 flex items-center gap-3 transition-colors cursor-pointer ${
+                      className={`group w-full min-h-[68px] rounded-2xl text-left px-2.5 py-2 flex items-center gap-3 transition-all active:scale-[0.985] cursor-pointer ${
                         selected ? 'bg-secondary' : 'hover:bg-secondary/60'
                       }`}
                     >

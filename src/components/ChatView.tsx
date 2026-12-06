@@ -24,10 +24,12 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { DecryptedMessage, UserPublicProfile } from '../types/chat';
 import { AirHubThemeId } from '../lib/chatThemes';
 import { formatAppError } from '../lib/firebase';
+import { encodeGifMessage, GifItem, parseGifMessage } from '../lib/gifLibrary';
 import {
   realtimeClient,
   sendEncryptedAttachmentWithProgress,
@@ -35,6 +37,8 @@ import {
   sendTypingStateFirestore,
 } from '../lib/realtimeClient';
 import { AttachmentCard } from './AttachmentCard';
+import { ExpressionTray } from './ExpressionTray';
+import { GifMessageBubble } from './GifMessageBubble';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -64,8 +68,6 @@ interface ChatViewProps {
   onLocalAttachmentError: (messageId: string, errorMessage: string) => void;
   onStartCall: (mode: 'audio' | 'video') => void;
 }
-
-const QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '👏', '🎉', '🙏', '✨', '💯', '🤝', '⚡', '😊'];
 
 function formatDateBadge(ms: number): string {
   const d = new Date(ms);
@@ -547,6 +549,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {groupedDates.map(({ m, showDate, isContinuation }) => {
           const mine = m.senderId === currentUser.uid;
+          const gifPayload = !m.decryptionError ? parseGifMessage(m.text) : null;
           return (
             <React.Fragment key={m.id}>
               {showDate && (
@@ -567,7 +570,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     background: mine ? 'var(--bubble-out)' : 'var(--bubble-in)',
                     color: mine ? 'var(--bubble-out-foreground)' : 'var(--bubble-in-foreground)',
                   }}
-                  className={`max-w-[85%] sm:max-w-[68%] px-3 py-2 rounded-2xl text-[14.5px] leading-snug shadow-xs ${
+                  className={`max-w-[85%] sm:max-w-[68%] ${
+                    gifPayload ? 'p-1.5' : 'px-3 py-2'
+                  } rounded-2xl text-[14.5px] leading-snug shadow-xs ${
                     mine
                       ? isContinuation
                         ? ''
@@ -577,7 +582,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       : 'rounded-tl-sm border border-border/40'
                   } ${m.decryptionError ? 'italic opacity-75' : ''}`}
                 >
-                  {m.text && <div className="whitespace-pre-wrap break-words">{m.text}</div>}
+                  {gifPayload ? (
+                    <GifMessageBubble
+                      gif={gifPayload}
+                      onPreview={(url, title) => setLightbox({ url, fileName: title })}
+                    />
+                  ) : (
+                    m.text && <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                  )}
 
                   {m.attachment && (
                     <div className={m.text ? 'mt-2' : ''}>
@@ -599,7 +611,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
 
                   <div
-                    className={`text-[10.5px] mt-1 opacity-75 flex items-center gap-1 tabular-nums ${
+                    className={`text-[10.5px] ${
+                      gifPayload ? 'px-1.5 pt-1 pb-0.5' : 'mt-1'
+                    } opacity-75 flex items-center gap-1 tabular-nums ${
                       mine ? 'justify-end' : ''
                     }`}
                   >
@@ -641,113 +655,119 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </button>
       )}
 
-      {/* Emoji Quick Picker */}
-      {emojiOpen && (
-        <div className="relative z-20 mx-3 mb-1.5 rounded-2xl bg-card border border-border p-2.5 shadow-lg flex flex-wrap gap-1.5 sheet-enter">
-          {QUICK_EMOJIS.map((em) => (
-            <button
-              key={em}
-              type="button"
-              onClick={() => handleType(`${text}${em}`)}
-              className="w-9 h-9 rounded-xl hover:bg-secondary text-lg grid place-items-center cursor-pointer"
-            >
-              {em}
-            </button>
-          ))}
-        </div>
-      )}
+      {/* Unified iOS Emoji & Thousands-of-GIFs Expression Tray */}
+      <AnimatePresence>
+        {emojiOpen && (
+          <ExpressionTray
+            onSelectEmoji={(em) => handleType(`${text}${em}`)}
+            onSelectGif={(gif: GifItem) => {
+              setEmojiOpen(false);
+              void sendDirectText(encodeGifMessage(gif));
+            }}
+            onClose={() => setEmojiOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* WhatsApp-Style 2x4 Attachment Sheet */}
-      {attachSheetOpen && (
-        <div className="relative z-20 mx-3 mb-1.5 rounded-3xl bg-card border border-border p-4 shadow-xl sheet-enter">
-          <div className="grid grid-cols-4 gap-3">
-            {[
-              {
-                label: 'Gallery',
-                icon: ImageIcon,
-                tone: 'bg-sky-500 text-white',
-                onClick: () => imageInputRef.current?.click(),
-              },
-              {
-                label: 'Camera',
-                icon: Camera,
-                tone: 'bg-rose-500 text-white',
-                onClick: () => cameraInputRef.current?.click(),
-              },
-              {
-                label: 'Location',
-                icon: MapPin,
-                tone: 'bg-emerald-600 text-white',
-                onClick: handleShareLocation,
-              },
-              {
-                label: 'Contact',
-                icon: UserSquare2,
-                tone: 'bg-blue-600 text-white',
-                onClick: () => {
-                  setAttachSheetOpen(false);
-                  setContactShareOpen(true);
+      <AnimatePresence>
+        {attachSheetOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.985 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="relative z-20 mx-2 sm:mx-3 mb-1.5 rounded-3xl bg-card border border-border p-4 shadow-xl"
+          >
+            <div className="grid grid-cols-4 gap-3">
+              {[
+                {
+                  label: 'Gallery',
+                  icon: ImageIcon,
+                  tone: 'bg-sky-500 text-white',
+                  onClick: () => imageInputRef.current?.click(),
                 },
-              },
-              {
-                label: 'Document',
-                icon: FileText,
-                tone: 'bg-indigo-600 text-white',
-                onClick: () => fileInputRef.current?.click(),
-              },
-              {
-                label: 'Audio',
-                icon: Headphones,
-                tone: 'bg-orange-500 text-white',
-                onClick: () => audioInputRef.current?.click(),
-              },
-              {
-                label: 'Poll',
-                icon: BarChart3,
-                tone: 'bg-amber-500 text-white',
-                onClick: () => {
-                  setAttachSheetOpen(false);
-                  setPollOpen(true);
+                {
+                  label: 'Camera',
+                  icon: Camera,
+                  tone: 'bg-rose-500 text-white',
+                  onClick: () => cameraInputRef.current?.click(),
                 },
-              },
-              {
-                label: 'Voice',
-                icon: Mic,
-                tone: 'bg-teal-600 text-white',
-                onClick: () => void startRecording(),
-              },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  disabled={noKey}
-                  onClick={item.onClick}
-                  className="flex flex-col items-center gap-1.5 cursor-pointer group disabled:opacity-50"
-                >
-                  <span
-                    className={`w-12 h-12 rounded-2xl ${item.tone} grid place-items-center shadow-sm group-hover:scale-105 transition-transform`}
+                {
+                  label: 'Location',
+                  icon: MapPin,
+                  tone: 'bg-emerald-600 text-white',
+                  onClick: handleShareLocation,
+                },
+                {
+                  label: 'Contact',
+                  icon: UserSquare2,
+                  tone: 'bg-blue-600 text-white',
+                  onClick: () => {
+                    setAttachSheetOpen(false);
+                    setContactShareOpen(true);
+                  },
+                },
+                {
+                  label: 'Document',
+                  icon: FileText,
+                  tone: 'bg-indigo-600 text-white',
+                  onClick: () => fileInputRef.current?.click(),
+                },
+                {
+                  label: 'Audio',
+                  icon: Headphones,
+                  tone: 'bg-orange-500 text-white',
+                  onClick: () => audioInputRef.current?.click(),
+                },
+                {
+                  label: 'Poll',
+                  icon: BarChart3,
+                  tone: 'bg-amber-500 text-white',
+                  onClick: () => {
+                    setAttachSheetOpen(false);
+                    setPollOpen(true);
+                  },
+                },
+                {
+                  label: 'Voice',
+                  icon: Mic,
+                  tone: 'bg-teal-600 text-white',
+                  onClick: () => void startRecording(),
+                },
+              ].map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    disabled={noKey}
+                    onClick={item.onClick}
+                    className="flex flex-col items-center gap-1.5 cursor-pointer group active:scale-90 transition-transform disabled:opacity-50"
                   >
-                    <Icon className="w-5 h-5" />
-                  </span>
-                  <span className="text-[11px] font-medium text-muted-foreground">
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                    <span
+                      className={`w-12 h-12 rounded-2xl ${item.tone} grid place-items-center shadow-sm group-hover:scale-105 transition-transform`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </span>
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Pill Composer Bar */}
+      {/* Pill Composer Bar (strict min-w-0 guarantees Voice/Send button never clips past right edge) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void send();
         }}
-        className="relative z-20 px-2.5 sm:px-3 py-2 flex items-center gap-2 text-foreground shrink-0 pb-safe"
+        className="relative z-20 w-full max-w-full min-w-0 px-2 sm:px-3 py-2 flex items-center gap-1.5 sm:gap-2 text-foreground shrink-0 pb-safe"
       >
         <input
           ref={imageInputRef}
@@ -796,22 +816,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
 
         {recording ? (
-          <div className="flex-1 flex items-center gap-3 px-4 h-12 rounded-full bg-card border border-destructive/40 shadow-sm">
-            <span className="recording-dot" />
-            <span className="text-sm font-medium flex-1">Recording encrypted voice note…</span>
+          <div className="flex-1 min-w-0 flex items-center gap-3 px-4 h-11 sm:h-12 rounded-full bg-card border border-destructive/40 shadow-sm">
+            <span className="recording-dot shrink-0" />
+            <span className="text-sm font-medium flex-1 truncate">
+              Recording encrypted voice note…
+            </span>
             <Button
               type="button"
               size="icon"
               variant="ghost"
               onClick={stopRecording}
-              className="h-9 w-9 rounded-full bg-destructive/15 text-destructive"
+              className="h-9 w-9 rounded-full bg-destructive/15 text-destructive shrink-0 active:scale-90 transition-transform"
               title="Stop & send voice note"
             >
               <Square className="w-4 h-4 fill-current" />
             </Button>
           </div>
         ) : (
-          <div className="flex-1 flex items-center gap-1 rounded-full bg-card border border-border/80 px-2 h-12 shadow-xs">
+          <div className="flex-1 min-w-0 flex items-center gap-0.5 sm:gap-1 rounded-full bg-card border border-border/80 px-1.5 sm:px-2 h-11 sm:h-12 shadow-xs">
             <button
               type="button"
               disabled={noKey}
@@ -819,8 +841,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 setAttachSheetOpen(false);
                 setEmojiOpen((v) => !v);
               }}
-              className="w-9 h-9 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0"
-              title="Emoji"
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 active:scale-90 transition-all ${
+                emojiOpen ? 'text-primary bg-secondary' : 'text-muted-foreground'
+              }`}
+              title="Emoji & GIFs"
             >
               <Smile className="w-5 h-5" />
             </button>
@@ -831,7 +855,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onChange={(e) => handleType(e.target.value)}
               placeholder={noKey ? 'Syncing encryption key…' : 'Message'}
               disabled={noKey}
-              className="flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none px-1"
+              className="flex-1 min-w-0 w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none px-1"
             />
 
             <button
@@ -841,7 +865,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 setEmojiOpen(false);
                 setAttachSheetOpen((v) => !v);
               }}
-              className={`w-9 h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 active:scale-90 transition-all ${
                 attachSheetOpen ? 'text-primary bg-secondary' : 'text-muted-foreground'
               }`}
               title="Attachments"
@@ -854,7 +878,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 disabled={noKey}
                 onClick={() => cameraInputRef.current?.click()}
-                className="w-9 h-9 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0 active:scale-90 transition-all"
                 title="Camera"
               >
                 <Camera className="w-5 h-5" />
@@ -867,8 +891,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <Button
             type="submit"
             size="icon"
-            className="h-12 w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-md shrink-0"
+            className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 active:scale-90 transition-transform shadow-md shrink-0"
             disabled={noKey || sending}
+            aria-label="Send message"
           >
             <Send className="w-4 h-4" />
           </Button>
@@ -879,7 +904,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             disabled={noKey}
             onClick={() => void startRecording()}
             title="Record voice note"
-            className="h-12 w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 shadow-md shrink-0"
+            aria-label="Record voice note"
+            className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 active:scale-90 transition-transform shadow-md shrink-0"
           >
             <Mic className="w-5 h-5" />
           </Button>

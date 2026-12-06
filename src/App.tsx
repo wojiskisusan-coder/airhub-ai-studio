@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -25,7 +26,6 @@ import {
   QrCode,
   Search,
   Settings,
-  ShieldCheck,
   Sun,
   UserCircle2,
   Users,
@@ -84,6 +84,7 @@ import {
   updateUserProfileDocs,
 } from './lib/realtimeClient';
 import { setPwaCallBusy } from './lib/pwaUpdater';
+import { AirHubLogo } from './components/AirHubLogo';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatList } from './components/ChatList';
 import { ChatView } from './components/ChatView';
@@ -1886,94 +1887,132 @@ export default function App() {
     }
   };
 
+  const workspaceTransitionKey = activePeer
+    ? `peer:${activePeer.uid}`
+    : activeGroup
+    ? `group:${activeGroup.id}`
+    : `section:${activeSection}`;
+
   return (
+    <MotionConfig reducedMotion="user">
     <div
       data-access-tier={accessTier}
       className="h-[100dvh] flex bg-background text-foreground overflow-hidden"
     >
-      {/* Desktop Far-Left WhatsApp Navigation Rail */}
+      {/* Desktop Far-Left Navigation Rail */}
       <aside className="hidden md:flex w-[68px] shrink-0 bg-rail border-r border-border flex-col items-center justify-between py-3 px-1.5 z-20">
         <div className="flex flex-col items-center gap-1.5 w-full">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.92 }}
+            onClick={() => handleDesktopNavClick('chats')}
+            title="AirHub"
+            className="mb-2 rounded-xl overflow-hidden shadow-sm cursor-pointer"
+          >
+            <AirHubLogo className="w-9 h-9" />
+          </motion.button>
+
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
-              <button
+              <motion.button
                 key={item.id}
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => handleDesktopNavClick(item.id)}
                 title={item.label}
                 className={`relative w-12 h-11 rounded-2xl grid place-items-center transition-colors cursor-pointer ${
                   active
-                    ? 'bg-accent text-accent-foreground'
+                    ? 'text-accent-foreground'
                     : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                {active && (
+                  <motion.span
+                    layoutId="desktop-rail-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-2xl bg-accent -z-0"
+                  />
+                )}
+                <Icon className="w-5 h-5 relative z-10" />
                 {item.badge && item.badge > 0 ? (
-                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
+                  <span className="absolute top-1 right-1 z-20 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
                     {item.badge}
                   </span>
                 ) : null}
-              </button>
+              </motion.button>
             );
           })}
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.92 }}
             onClick={() => handleDesktopNavClick('directory')}
             title="Global Directory"
-            className={`w-12 h-11 rounded-2xl grid place-items-center transition-colors cursor-pointer ${
+            className={`relative w-12 h-11 rounded-2xl grid place-items-center transition-colors cursor-pointer ${
               activeSection === 'directory'
-                ? 'bg-accent text-accent-foreground'
+                ? 'text-accent-foreground'
                 : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
             }`}
           >
-            <Globe className="w-5 h-5" />
-          </button>
+            {activeSection === 'directory' && (
+              <motion.span
+                layoutId="desktop-rail-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-2xl bg-accent -z-0"
+              />
+            )}
+            <Globe className="w-5 h-5 relative z-10" />
+          </motion.button>
         </div>
 
         <div className="flex flex-col items-center gap-1.5 w-full">
           {isSuperAdmin && (
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.9 }}
               onClick={() => setAdminOpen(true)}
               title="Super Admin Console"
               className="w-11 h-11 rounded-2xl hover:bg-amber-500/15 grid place-items-center cursor-pointer"
             >
               <VerifiedSealSvg tier="gold" className="w-5 h-5" />
-            </button>
+            </motion.button>
           )}
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
             onClick={toggleColorMode}
             title={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
           >
             {colorMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
             onClick={() => setQrOpen(true)}
             title="QR Profile Share"
             className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
           >
             <QrCode className="w-5 h-5" />
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
             onClick={() => setSettingsOpen(true)}
             title="Settings"
             className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
           >
             <Settings className="w-5 h-5" />
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.9 }}
             onClick={() => handleDesktopNavClick('account')}
             title="Account Profile"
             className={`w-11 h-11 rounded-full grid place-items-center transition-all cursor-pointer ${
@@ -1991,7 +2030,7 @@ export default function App() {
                 {currentUser.displayName.charAt(0).toUpperCase()}
               </AvatarFallback>
             </Avatar>
-          </button>
+          </motion.button>
         </div>
       </aside>
 
@@ -2001,12 +2040,13 @@ export default function App() {
           hasActiveRoom || isAccountScreenMobile ? 'hidden md:flex' : 'flex'
         } relative w-full md:w-[372px] lg:w-[390px] border-r border-border flex-col bg-card shrink-0 min-h-0`}
       >
-        {/* Top WhatsApp Header */}
+        {/* Top App Header */}
         <header className="px-4 py-3 border-b border-border/70 bg-card flex items-center justify-between gap-2 shrink-0 pt-safe">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-xl font-bold tracking-tight truncate">
               {sectionTitle === 'AirHub' ? (
-                <span className="flex items-center gap-1.5">
+                <span className="flex items-center gap-2">
+                  <AirHubLogo className="w-7 h-7 rounded-lg md:hidden shrink-0 shadow-xs" />
                   <span className="text-primary">AirHub</span>
                   <VerifiedBadge
                     tier={currentUser.verifiedBadge}
@@ -2136,83 +2176,95 @@ export default function App() {
           </div>
         </header>
 
-        {/* Master Section Content */}
-        <div className="flex-1 flex flex-col min-h-0">
-          {activeSection === 'updates' ? (
-            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading updates…</div>}>
-              <UpdatesView
-                currentUser={currentUser}
-                statuses={statuses}
-                publicCommunities={publicCommunities}
-                allUsers={mergedProfiles}
-                onOpenCommunity={(grp) => handleSelectGroup(grp.id)}
-                onCreateChannel={() => setGroupCreateOpen(true)}
-                onReplyToAuthor={(uid) => handleSelectPeer(uid)}
-                mode="sidebar"
-              />
-            </Suspense>
-          ) : activeSection === 'communities' ? (
-            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading communities…</div>}>
-              <CommunitiesView
-                currentUser={currentUser}
-                groups={joinedGroups}
-                publicCommunities={publicCommunities}
-                onCreateCommunity={() => setGroupCreateOpen(true)}
-                onBrowsePublic={() => setGlobalSearchOpen(true)}
-                onSelectGroup={(grp) => handleSelectGroup(grp.id)}
-                mode="sidebar"
-              />
-            </Suspense>
-          ) : activeSection === 'calls' ? (
-            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading calls…</div>}>
-              <CallsView
-                currentUser={currentUser}
-                calls={allCallHistory}
-                contacts={contacts}
-                onStartCall={(peer, mode) => void handleRequestCallStart(mode, peer)}
-                onStartGroupCallModal={() => setGroupCreateOpen(true)}
-                mode="sidebar"
-              />
-            </Suspense>
-          ) : activeSection === 'directory' ? (
-            <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
-              <FriendsPanel
-                me={currentUser}
-                contacts={contacts}
-                onlineAccounts={onlineAccounts}
-                blockedUids={blockedUids}
-                onBlockUser={handleBlockUser}
-                onUnblockUser={handleUnblockUser}
-                onStartChat={handleStartChatFromDirectory}
-                onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
-                onCreateGroup={() => setGroupCreateOpen(true)}
-              />
-            </div>
-          ) : (
-            <ChatList
-              me={currentUser}
-              contacts={contacts}
-              conversations={conversations}
-              messages={decryptedMessages}
-              groups={joinedGroups}
-              onlineAccounts={onlineAccounts}
-              typingByAccount={effectiveTypingByAccount}
-              unreadByPeer={unreadByPeer}
-              blockedUids={blockedUids}
-              activeStatusAuthorIds={activeStatusAuthorIds}
-              activePeerId={activePeer?.uid || ''}
-              activeGroupId={activeGroup?.id || ''}
-              onSelect={handleSelectPeer}
-              onSelectGroup={handleSelectGroup}
-              onCreateGroup={() => setGroupCreateOpen(true)}
-              onOpenDirectory={() => setGlobalSearchOpen(true)}
-            />
-          )}
+        {/* Master Section Content (Animated Page Switcher) */}
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeSection}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="flex-1 flex flex-col min-h-0"
+            >
+              {activeSection === 'updates' ? (
+                <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading updates…</div>}>
+                  <UpdatesView
+                    currentUser={currentUser}
+                    statuses={statuses}
+                    publicCommunities={publicCommunities}
+                    allUsers={mergedProfiles}
+                    onOpenCommunity={(grp) => handleSelectGroup(grp.id)}
+                    onCreateChannel={() => setGroupCreateOpen(true)}
+                    onReplyToAuthor={(uid) => handleSelectPeer(uid)}
+                    mode="sidebar"
+                  />
+                </Suspense>
+              ) : activeSection === 'communities' ? (
+                <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading communities…</div>}>
+                  <CommunitiesView
+                    currentUser={currentUser}
+                    groups={joinedGroups}
+                    publicCommunities={publicCommunities}
+                    onCreateCommunity={() => setGroupCreateOpen(true)}
+                    onBrowsePublic={() => setGlobalSearchOpen(true)}
+                    onSelectGroup={(grp) => handleSelectGroup(grp.id)}
+                    mode="sidebar"
+                  />
+                </Suspense>
+              ) : activeSection === 'calls' ? (
+                <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading calls…</div>}>
+                  <CallsView
+                    currentUser={currentUser}
+                    calls={allCallHistory}
+                    contacts={contacts}
+                    onStartCall={(peer, mode) => void handleRequestCallStart(mode, peer)}
+                    onStartGroupCallModal={() => setGroupCreateOpen(true)}
+                    mode="sidebar"
+                  />
+                </Suspense>
+              ) : activeSection === 'directory' ? (
+                <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+                  <FriendsPanel
+                    me={currentUser}
+                    contacts={contacts}
+                    onlineAccounts={onlineAccounts}
+                    blockedUids={blockedUids}
+                    onBlockUser={handleBlockUser}
+                    onUnblockUser={handleUnblockUser}
+                    onStartChat={handleStartChatFromDirectory}
+                    onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+                    onCreateGroup={() => setGroupCreateOpen(true)}
+                  />
+                </div>
+              ) : (
+                <ChatList
+                  me={currentUser}
+                  contacts={contacts}
+                  conversations={conversations}
+                  messages={decryptedMessages}
+                  groups={joinedGroups}
+                  onlineAccounts={onlineAccounts}
+                  typingByAccount={effectiveTypingByAccount}
+                  unreadByPeer={unreadByPeer}
+                  blockedUids={blockedUids}
+                  activeStatusAuthorIds={activeStatusAuthorIds}
+                  activePeerId={activePeer?.uid || ''}
+                  activeGroupId={activeGroup?.id || ''}
+                  onSelect={handleSelectPeer}
+                  onSelectGroup={handleSelectGroup}
+                  onCreateGroup={() => setGroupCreateOpen(true)}
+                  onOpenDirectory={() => setGlobalSearchOpen(true)}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
         </div>
 
         {/* Mobile Floating Action Button (FAB) */}
-        <button
+        <motion.button
           type="button"
+          whileTap={{ scale: 0.9 }}
           onClick={() => {
             if (activeSection === 'communities') {
               setGroupCreateOpen(true);
@@ -2220,32 +2272,40 @@ export default function App() {
               setGlobalSearchOpen(true);
             }
           }}
-          className="md:hidden absolute right-4 bottom-[76px] z-20 w-14 h-14 rounded-2xl bg-primary text-primary-foreground shadow-lg hover:bg-primary/90 grid place-items-center cursor-pointer transition-transform active:scale-95"
+          className="md:hidden absolute right-4 bottom-[76px] z-20 w-14 h-14 rounded-2xl bg-primary text-primary-foreground shadow-lg hover:bg-primary/90 grid place-items-center cursor-pointer"
           title={activeSection === 'communities' ? 'New community' : 'New chat or call'}
         >
           <Plus className="w-6 h-6" />
-        </button>
+        </motion.button>
 
-        {/* WhatsApp Mobile 4-Tab Bottom Navigation Bar */}
+        {/* Mobile 4-Tab Bottom Navigation Bar */}
         <nav className="md:hidden border-t border-border bg-card px-2 py-1.5 pb-safe flex items-center justify-around gap-1 shrink-0">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
-              <button
+              <motion.button
                 key={item.id}
                 type="button"
+                whileTap={{ scale: 0.92 }}
                 onClick={() => setActiveSection(item.id)}
                 className="flex-1 flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer"
               >
                 <span
                   className={`relative w-14 h-8 rounded-full grid place-items-center transition-colors ${
-                    active ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
+                    active ? 'text-accent-foreground' : 'text-muted-foreground'
                   }`}
                 >
-                  <Icon className="w-5 h-5" />
+                  {active && (
+                    <motion.span
+                      layoutId="mobile-tab-pill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className="absolute inset-0 rounded-full bg-accent -z-0"
+                    />
+                  )}
+                  <Icon className="w-5 h-5 relative z-10" />
                   {item.badge && item.badge > 0 ? (
-                    <span className="absolute -top-0.5 right-2 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
+                    <span className="absolute -top-0.5 right-2 z-20 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
                       {item.badge}
                     </span>
                   ) : null}
@@ -2257,7 +2317,7 @@ export default function App() {
                 >
                   {item.label}
                 </span>
-              </button>
+              </motion.button>
             );
           })}
         </nav>
@@ -2273,7 +2333,15 @@ export default function App() {
           hasActiveRoom || isAccountScreenMobile ? 'flex' : 'hidden md:flex'
         } flex-1 flex-col min-w-0 h-full overflow-hidden`}
       >
-        <div className="flex flex-1 min-h-0 overflow-hidden">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={workspaceTransitionKey}
+            initial={{ opacity: 0, x: 14 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.17, ease: [0.16, 1, 0.3, 1] }}
+            className="flex flex-1 min-h-0 overflow-hidden"
+          >
           {activePeer ? (
             <>
               <ChatView
@@ -2422,9 +2490,7 @@ export default function App() {
             <div className="flex-1 relative chat-surface grid place-items-center text-center p-8 overflow-hidden">
               <div className="chat-doodle-bg" />
               <div className="relative z-10 max-w-md space-y-5 bg-card/90 backdrop-blur-md border border-border rounded-3xl p-8 shadow-sm">
-                <div className="w-20 h-20 rounded-3xl bg-accent mx-auto grid place-items-center">
-                  <ShieldCheck className="w-10 h-10 text-primary" />
-                </div>
+                <AirHubLogo className="w-20 h-20 rounded-3xl mx-auto shadow-lg" />
                 <div>
                   <h2 className="text-2xl font-bold tracking-tight">AirHub for Desktop</h2>
                   <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
@@ -2457,7 +2523,8 @@ export default function App() {
               </div>
             </div>
           )}
-        </div>
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       {/* Settings Dialog (Available everywhere via Rail / Menu / Account Hub) */}
@@ -2578,25 +2645,28 @@ export default function App() {
       )}
 
       {/* Active / Incoming Native Audio/Video Multi-Peer Call */}
-      {activeCall && remoteCallUser && (
-        <Suspense fallback={null}>
-          <CallOverlay
-            call={activeCall}
-            currentUser={currentUser}
-            privateSettings={privateSettings}
-            remoteUser={remoteCallUser}
-            allUsers={mergedProfiles}
-            contacts={contacts}
-            initialAudioDeviceId={selectedMediaDevices.audioDeviceId}
-            initialVideoDeviceId={selectedMediaDevices.videoDeviceId}
-            onAccept={(id) => void handleRequestCallAccept(id)}
-            onHangup={(c) => void leaveMultiCallSessionDoc(c, currentUser.uid)}
-          />
-        </Suspense>
-      )}
+      <AnimatePresence>
+        {activeCall && remoteCallUser && (
+          <Suspense fallback={null}>
+            <CallOverlay
+              call={activeCall}
+              currentUser={currentUser}
+              privateSettings={privateSettings}
+              remoteUser={remoteCallUser}
+              allUsers={mergedProfiles}
+              contacts={contacts}
+              initialAudioDeviceId={selectedMediaDevices.audioDeviceId}
+              initialVideoDeviceId={selectedMediaDevices.videoDeviceId}
+              onAccept={(id) => void handleRequestCallAccept(id)}
+              onHangup={(c) => void leaveMultiCallSessionDoc(c, currentUser.uid)}
+            />
+          </Suspense>
+        )}
+      </AnimatePresence>
 
       <OfflineIndicator />
       <Toaster richColors position="top-center" />
     </div>
+    </MotionConfig>
   );
 }

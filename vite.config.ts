@@ -146,6 +146,10 @@ export default defineConfig(({ command }) => {
         output: {
           manualChunks(id: string): string | undefined {
             if (id.includes('node_modules/@vdoninja/sdk')) return 'call-sdk';
+            if (id.includes('node_modules/unicode-emoji-json')) return 'emoji-data';
+            if (id.includes('node_modules/motion') || id.includes('node_modules/framer-motion')) {
+              return 'motion';
+            }
             if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
               return 'firebase';
             }

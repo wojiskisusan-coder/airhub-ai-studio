@@ -183,6 +183,98 @@ app.get('/api/version', (_req, res) => {
   res.json(getCurrentAppVersion());
 });
 
+interface GifEntry {
+  id: string;
+  title: string;
+  previewUrl: string;
+  gifUrl: string;
+}
+
+const gifSearchCache = new Map<string, { at: number; items: GifEntry[] }>();
+
+function extractTenorGifs(html: string): GifEntry[] {
+  const byId = new Map<string, GifEntry>();
+  const re =
+    /https:\/\/media1?\.tenor\.com\/(?:m\/)?([A-Za-z0-9_-]{8,24})\/([A-Za-z0-9_.-]+)\.(gif|webp)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(html)) !== null) {
+    const fullUrl = match[0];
+    const token = match[1];
+    const slug = match[2];
+    const ext = match[3];
+    const baseId = token.length > 6 ? token.slice(0, -6) : token;
+    const suffix = token.slice(-5);
+
+    const existing = byId.get(baseId) || {
+      id: baseId,
+      title: slug.replace(/[-_]+/g, ' ').trim() || 'Animated GIF',
+      previewUrl: '',
+      gifUrl: '',
+    };
+
+    if (ext === 'gif' && (suffix === 'AAAAC' || fullUrl.includes('/m/'))) {
+      existing.gifUrl = fullUrl;
+    } else if (ext === 'gif' && suffix === 'AAAAM') {
+      existing.previewUrl = fullUrl;
+    } else if (!existing.previewUrl) {
+      existing.previewUrl = fullUrl;
+    }
+    if (!existing.gifUrl && ext === 'gif') {
+      existing.gifUrl = fullUrl;
+    }
+    byId.set(baseId, existing);
+  }
+
+  return Array.from(byId.values())
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      previewUrl: item.previewUrl || item.gifUrl,
+      gifUrl: item.gifUrl || item.previewUrl,
+    }))
+    .filter((item) => Boolean(item.gifUrl) && item.gifUrl.endsWith('.gif'));
+}
+
+app.get('/api/gifs', async (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  const rawQuery = String(req.query.q || '').trim().slice(0, 64);
+  const cacheKey = rawQuery.toLowerCase() || '__trending__';
+  const cached = gifSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+    res.json({ items: cached.items, query: rawQuery });
+    return;
+  }
+
+  try {
+    const slug = rawQuery
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, '')
+      .trim()
+      .replace(/\s+/g, '-');
+    const targetUrl = slug
+      ? `https://tenor.com/search/${encodeURIComponent(slug)}-gifs`
+      : 'https://tenor.com/search/trending-gifs';
+
+    const upstream = await fetch(targetUrl, {
+      headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+    });
+    if (!upstream.ok) {
+      res.json({ items: [], query: rawQuery });
+      return;
+    }
+    const html = await upstream.text();
+    const items = extractTenorGifs(html).slice(0, 48);
+    gifSearchCache.set(cacheKey, { at: Date.now(), items });
+    if (gifSearchCache.size > 200) {
+      const oldest = gifSearchCache.keys().next().value;
+      if (oldest) gifSearchCache.delete(oldest);
+    }
+    res.json({ items, query: rawQuery });
+  } catch {
+    res.json({ items: [], query: rawQuery });
+  }
+});
+
 // Upload custom avatar / group photo (returns URL stored on Firestore profile or group)
 app.post('/api/avatars', (req, res) => {
   const { dataBase64, mimeType, fileName } = req.body as {
@@ -664,7 +756,7 @@ async function start(): Promise<void> {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `RelayLine server listening on http://0.0.0.0:${PORT} (${useProdStatic ? 'production' : 'dev'})`
+      `AirHub server listening on http://0.0.0.0:${PORT} (${useProdStatic ? 'production' : 'dev'})`
     );
   });
 }

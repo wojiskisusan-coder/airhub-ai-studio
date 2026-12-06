@@ -75,7 +75,7 @@ containing a centered checkmark:
 ## 4. Screen Specifications
 
 1. **Chats & Conversation Timeline**:
-   - Pinned & unread indicators, double-tick delivery status, typing indicator, date separator pills (`Today`, `Yesterday`), scroll-to-bottom button, pill message input (`Emoji`, `Message`, `📎 Attach Tray`, `📷 Camera`, `Mic / Send`), and 2x4 Attachment Picker (`Gallery`, `Camera`, `Document`, `Audio`, `Location`, `Contact`, `Poll`, `Event`).
+   - Pinned & unread indicators, double-tick delivery status, typing indicator, date separator pills (`Today`, `Yesterday`), scroll-to-bottom button, responsive pill message input (`Emoji/GIF`, `Message`, `📎 Attach Tray`, `📷 Camera`, `Mic / Send` with `min-w-0` shrink safety on narrow mobile viewports), `ExpressionTray` (live search, Fitzpatrick skin tones, recent emojis, Apple iOS 64px emoji artwork + multi-thousand searchable GIF library), and 2x4 Attachment Picker (`Gallery`, `Camera`, `Document`, `Audio`, `Location`, `Contact`, `Poll`, `Event`).
 2. **Updates (Status & Channels)**:
    - `Status`: `Add status` composer + `Recent updates` segmented avatar rings opening an interactive full-screen story/status viewer with progress bar and quick reply.
    - `Channels`: Public AirHub communities with follow/join actions and unread/member counts.
@@ -86,6 +86,7 @@ containing a centered checkmark:
 5. **Profile Sharing QR & Account Hub**:
    - QR modal with `Share profile | Scan / Connect` toggle, scannable vector QR SVG, copy handle link, and web share actions.
    - Account Hub with doodle header banner, overlapping avatar + editable status bubble, E2EE synced key protection banner, and structured account/privacy/appearance rows.
-6. **Responsive Call Screen (Mobile vs Desktop)**:
-   - **Mobile**: `min-h-[100dvh]` layout with dark doodle backdrop (`#0B141A`), top bar (`Minimize`, centered `Caller + 🔒 End-to-end encrypted + duration`, `Add Person`), centered circular avatar or responsive video grid + corner PiP, and bottom rounded-3xl **2x3 control dock** (`Speaker / Flip Cam`, `Video`, `Mute`, `More`, `Share`, `End`).
-   - **Desktop**: Widescreen multi-participant stage, corner PiP self-preview, optional participant/device side panel, and centered horizontal translucent pill control bar.
+6. **Responsive Proprietary Call Stage (Mobile vs Desktop)**:
+   - **Stage Backdrop**: Obsidian gradient stage (`#070B12`) with subtle access-tier radial aurora glow (`airhub-call-stage`)—no doodle wallpaper replication.
+   - **Mobile**: `min-h-[100dvh]` layout with asymmetric frosted top telemetry capsule (`Minimize`, AirHub emblem, Caller + `VerifiedBadge` + `ShieldCheck` + duration, `P2P/Relay`, `Devices`, `Invite`), squircle (`rounded-[36px]`) portrait framing with concentric orbital rings + squircle self-PiP, and proprietary two-tier floating control dock (slim utility pill above sculpted `[Mute] [End Call pill] [Video]` capsule).
+   - **Desktop**: Dedicated widescreen stage (`max-w-7xl`), adaptive peer tiles, corner squircle PiP self-preview, slide-in right device/participant inspector drawer, and centered horizontal studio control bar.

@@ -13,6 +13,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { AccountType } from '../types/chat';
 import { BLUEPRINT_LIMITS, formatAppError, normalizeHandle } from '../lib/firebase';
 import {
@@ -21,6 +22,7 @@ import {
   uploadCustomAvatar,
 } from '../lib/realtimeClient';
 import { generateAndStoreIdentityKeyPair } from '../lib/e2ee';
+import { AirHubLogo } from './AirHubLogo';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { Input } from './ui/input';
@@ -168,15 +170,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="absolute bottom-0 right-1/4 w-96 h-96 rounded-full blur-3xl bg-primary/40" />
         </div>
 
-        <Card className="w-full max-w-md p-8 liquid-glass shimmer-sweep shadow-2xl">
-          <div className="flex items-center gap-2.5 mb-1">
-            <div className="w-11 h-11 rounded-2xl gradient-brand grid place-items-center shadow-lg shadow-primary/25">
-              <Lock className="w-5 h-5 text-primary-foreground" />
+        <motion.div
+          initial={{ opacity: 0, y: 16, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full max-w-md"
+        >
+          <Card className="w-full p-8 liquid-glass shimmer-sweep shadow-2xl">
+            <div className="flex items-center gap-3 mb-1">
+              <AirHubLogo className="w-11 h-11 rounded-2xl shadow-lg shadow-primary/20 shrink-0" />
+              <h1 className="text-3xl font-bold tracking-tight">
+                Air<span className="text-gradient-brand">Hub</span>
+              </h1>
             </div>
-            <h1 className="text-3xl font-bold tracking-tight">
-              Air<span className="text-gradient-brand">Hub</span>
-            </h1>
-          </div>
           <p className="text-sm text-muted-foreground mb-6">
             Encrypted personal &amp; hybrid professional communication.
           </p>
@@ -231,6 +237,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <PWAInstallButton />
           </div>
         </Card>
+        </motion.div>
       </div>
     );
   }
@@ -242,12 +249,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <div className="absolute bottom-0 right-1/4 w-96 h-96 rounded-full blur-3xl bg-primary/40" />
       </div>
 
-      <Card className="w-full max-w-xl p-5 sm:p-8 liquid-glass shadow-2xl">
+      <motion.div
+        initial={{ opacity: 0, y: 16, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+        className="w-full max-w-xl"
+      >
+      <Card className="w-full p-5 sm:p-8 liquid-glass shadow-2xl">
         <div className="flex items-center justify-between gap-3 pb-4 border-b border-border/60">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl gradient-brand grid place-items-center shrink-0">
-              <Lock className="w-4 h-4 text-primary-foreground" />
-            </div>
+            <AirHubLogo className="w-10 h-10 rounded-xl shrink-0 shadow-md" />
             <div className="min-w-0">
               <h1 className="text-lg font-bold tracking-tight flex items-center gap-1.5">
                 <span>Create Your Profile</span>
@@ -294,7 +305,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setAccountType(opt.id)}
-                    className={`min-h-[56px] rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                    className={`min-h-[56px] rounded-xl border p-2.5 text-left transition-all active:scale-95 cursor-pointer ${
                       active
                         ? 'border-primary bg-primary/12 ring-2 ring-primary/30'
                         : 'border-border/70 bg-secondary/40 hover:bg-secondary/70'
@@ -528,6 +539,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </Button>
         </form>
       </Card>
+      </motion.div>
     </div>
   );
 };

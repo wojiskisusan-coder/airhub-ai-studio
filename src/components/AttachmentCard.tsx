@@ -279,13 +279,14 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   }
 
   if (isAudio) {
+    const waveHeights = [35, 65, 90, 50, 80, 100, 60, 40, 85, 70, 45, 75, 55, 40];
     return (
-      <div className="flex items-center gap-2 min-w-[180px] py-0.5">
+      <div className="flex items-center gap-2.5 min-w-[200px] max-w-[260px] py-0.5">
         <Button
           type="button"
           size="icon"
           variant={isOwnMessage ? 'secondary' : 'outline'}
-          className="w-8 h-8 rounded-full shrink-0"
+          className="w-9 h-9 rounded-full shrink-0 active:scale-90 transition-transform"
           disabled={!decryptedUrl}
           onClick={() => {
             if (!audioRef.current) return;
@@ -297,15 +298,31 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
           }}
         >
           {!decryptedUrl ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" />
           ) : playing ? (
             <Pause className="w-4 h-4" />
           ) : (
-            <Play className="w-4 h-4" />
+            <Play className="w-4 h-4 ml-0.5" />
           )}
         </Button>
-        <div className="text-xs flex-1 opacity-85 truncate">
-          {attachment.fileName.startsWith('voice-') ? 'Voice note' : attachment.fileName}
+        <div className="flex-1 min-w-0 space-y-1">
+          <div className="flex items-center gap-[3px] h-4" aria-hidden="true">
+            {waveHeights.map((h, i) => (
+              <span
+                key={i}
+                className={`flex-1 rounded-full transition-all duration-200 ${
+                  playing ? 'bg-current opacity-95 animate-pulse' : 'bg-current opacity-45'
+                }`}
+                style={{
+                  height: `${h}%`,
+                  animationDelay: playing ? `${i * 75}ms` : undefined,
+                }}
+              />
+            ))}
+          </div>
+          <div className="text-[11px] font-medium opacity-80 truncate">
+            {attachment.fileName.startsWith('voice-') ? 'Voice message' : attachment.fileName}
+          </div>
         </div>
         {decryptedUrl && (
           <audio
