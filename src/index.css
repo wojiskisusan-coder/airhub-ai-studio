@@ -1,10 +1,10 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-sans: "Manrope", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -37,61 +37,135 @@
   --color-bubble-in-foreground: var(--bubble-in-foreground);
 }
 
+/* === WHATSAPP-INSPIRED LIGHT MODE === */
 :root {
   --radius: 0.875rem;
-  --background: oklch(0.985 0.005 240);
-  --foreground: oklch(0.18 0.02 250);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.18 0.02 250);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.18 0.02 250);
-  --primary: oklch(0.62 0.18 165);
-  --primary-foreground: oklch(0.99 0 0);
-  --primary-glow: oklch(0.72 0.16 175);
-  --secondary: oklch(0.95 0.01 240);
-  --secondary-foreground: oklch(0.2 0.02 250);
-  --muted: oklch(0.96 0.008 240);
-  --muted-foreground: oklch(0.5 0.02 250);
-  --accent: oklch(0.94 0.03 165);
-  --accent-foreground: oklch(0.25 0.05 165);
-  --destructive: oklch(0.6 0.22 25);
-  --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.7 0.18 150);
-  --border: oklch(0.92 0.01 240);
-  --input: oklch(0.94 0.01 240);
-  --ring: oklch(0.62 0.18 165);
-  --bubble-out: oklch(0.62 0.18 165);
-  --bubble-out-foreground: oklch(0.99 0 0);
-  --bubble-in: oklch(1 0 0);
-  --bubble-in-foreground: oklch(0.18 0.02 250);
+  --background: #ffffff;
+  --foreground: #111b21;
+  --card: #ffffff;
+  --card-foreground: #111b21;
+  --popover: #ffffff;
+  --popover-foreground: #111b21;
+  --primary: #1dab61;
+  --primary-foreground: #ffffff;
+  --primary-glow: #25d366;
+  --secondary: #f0f2f5;
+  --secondary-foreground: #111b21;
+  --muted: #f5f6f6;
+  --muted-foreground: #54656f;
+  --accent: #d8fdd2;
+  --accent-foreground: #0a6e38;
+  --destructive: #e11d48;
+  --destructive-foreground: #ffffff;
+  --success: #1dab61;
+  --border: #e9edef;
+  --input: #f0f2f5;
+  --ring: #1dab61;
+  --bubble-out: #d9fdd3;
+  --bubble-out-foreground: #111b21;
+  --bubble-in: #ffffff;
+  --bubble-in-foreground: #111b21;
+  --chat-canvas: #efeae2;
+  --rail-bg: #f0f2f5;
+  --read-tick: #53bdeb;
+  --doodle-color: rgba(17, 27, 33, 0.055);
 }
 
+/* === WHATSAPP-INSPIRED DARK MODE === */
 .dark {
-  --background: oklch(0.16 0.02 250);
-  --foreground: oklch(0.96 0.005 240);
-  --card: oklch(0.21 0.025 250);
-  --card-foreground: oklch(0.96 0.005 240);
-  --popover: oklch(0.21 0.025 250);
-  --popover-foreground: oklch(0.96 0.005 240);
-  --primary: oklch(0.72 0.16 170);
-  --primary-foreground: oklch(0.15 0.02 250);
-  --primary-glow: oklch(0.78 0.14 180);
-  --secondary: oklch(0.26 0.025 250);
-  --secondary-foreground: oklch(0.96 0.005 240);
-  --muted: oklch(0.24 0.02 250);
-  --muted-foreground: oklch(0.68 0.02 240);
-  --accent: oklch(0.3 0.06 170);
-  --accent-foreground: oklch(0.96 0.005 240);
-  --destructive: oklch(0.65 0.22 25);
-  --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.72 0.18 150);
-  --border: oklch(0.3 0.02 250);
-  --input: oklch(0.28 0.02 250);
-  --ring: oklch(0.72 0.16 170);
-  --bubble-out: oklch(0.42 0.12 170);
-  --bubble-out-foreground: oklch(0.98 0 0);
-  --bubble-in: oklch(0.26 0.025 250);
-  --bubble-in-foreground: oklch(0.96 0.005 240);
+  --background: #0b141a;
+  --foreground: #e9edef;
+  --card: #111b21;
+  --card-foreground: #e9edef;
+  --popover: #233138;
+  --popover-foreground: #e9edef;
+  --primary: #00a884;
+  --primary-foreground: #0b141a;
+  --primary-glow: #25d366;
+  --secondary: #202c33;
+  --secondary-foreground: #e9edef;
+  --muted: #182229;
+  --muted-foreground: #8696a0;
+  --accent: #0a332c;
+  --accent-foreground: #25d366;
+  --destructive: #f43f5e;
+  --destructive-foreground: #ffffff;
+  --success: #00a884;
+  --border: #222e35;
+  --input: #202c33;
+  --ring: #00a884;
+  --bubble-out: #005c4b;
+  --bubble-out-foreground: #e9edef;
+  --bubble-in: #202c33;
+  --bubble-in-foreground: #e9edef;
+  --chat-canvas: #0b141a;
+  --rail-bg: #111b21;
+  --read-tick: #53bdeb;
+  --doodle-color: rgba(233, 237, 239, 0.04);
+}
+
+/* === DYNAMIC COLOR PALETTE BY USER ACCESS LEVEL === */
+[data-access-tier="blue"] {
+  --primary: #1d9bf0;
+  --primary-foreground: #ffffff;
+  --primary-glow: #38bdf8;
+  --accent: #e0f2fe;
+  --accent-foreground: #0369a1;
+  --ring: #1d9bf0;
+  --bubble-out: #dbeafe;
+  --bubble-out-foreground: #0f172a;
+}
+.dark [data-access-tier="blue"] {
+  --primary: #1d9bf0;
+  --primary-foreground: #ffffff;
+  --primary-glow: #38bdf8;
+  --accent: #0c2d48;
+  --accent-foreground: #38bdf8;
+  --ring: #1d9bf0;
+  --bubble-out: #0b4a6f;
+  --bubble-out-foreground: #e9edef;
+}
+
+[data-access-tier="silver"] {
+  --primary: #475569;
+  --primary-foreground: #ffffff;
+  --primary-glow: #94a3b8;
+  --accent: #e2e8f0;
+  --accent-foreground: #1e293b;
+  --ring: #64748b;
+  --bubble-out: #e2e8f0;
+  --bubble-out-foreground: #0f172a;
+}
+.dark [data-access-tier="silver"] {
+  --primary: #94a3b8;
+  --primary-foreground: #0f172a;
+  --primary-glow: #cbd5e1;
+  --accent: #1e293b;
+  --accent-foreground: #e2e8f0;
+  --ring: #94a3b8;
+  --bubble-out: #334155;
+  --bubble-out-foreground: #f8fafc;
+}
+
+[data-access-tier="gold"] {
+  --primary: #ca8a04;
+  --primary-foreground: #ffffff;
+  --primary-glow: #eab308;
+  --accent: #fef3c7;
+  --accent-foreground: #854d0e;
+  --ring: #ca8a04;
+  --bubble-out: #fef3c7;
+  --bubble-out-foreground: #1c1917;
+}
+.dark [data-access-tier="gold"] {
+  --primary: #eab308;
+  --primary-foreground: #1c1917;
+  --primary-glow: #facc15;
+  --accent: #3d2807;
+  --accent-foreground: #facc15;
+  --ring: #eab308;
+  --bubble-out: #52360a;
+  --bubble-out-foreground: #fefce8;
 }
 
 @layer base {
@@ -106,8 +180,12 @@
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
   }
   .tabular-nums {
     font-variant-numeric: tabular-nums;
@@ -129,9 +207,34 @@
     height: 6px;
   }
   .scrollbar-thin::-webkit-scrollbar-thumb {
-    background: var(--color-border);
+    background: color-mix(in srgb, var(--color-muted-foreground) 30%, transparent);
     border-radius: 9999px;
   }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  /* Subtle WhatsApp-style SVG doodle wallpaper pattern */
+  .chat-doodle-bg {
+    background-color: var(--chat-canvas);
+    background-image: url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%2364748b' stroke-opacity='0.14' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 28c0-6 5-10 12-10s12 4 12 10-5 10-12 10l-7 4 2-6c-4-2-7-4-7-8z'/%3E%3Ccircle cx='98' cy='24' r='8'/%3E%3Cpath d='M128 16l8 8-8 8-8-8z'/%3E%3Cpath d='M16 86l10-6 4 10-10 6z'/%3E%3Cpath d='M68 72c3-5 11-5 14 0 2 4-2 9-7 13-5-4-9-9-7-13z'/%3E%3Crect x='112' y='64' width='18' height='13' rx='3'/%3E%3Ccircle cx='121' cy='70.5' r='3'/%3E%3Cpath d='M32 132a10 10 0 0 1 16 0'/%3E%3Ccircle cx='40' cy='122' r='3'/%3E%3Cpath d='M86 122l12-6v16l-12-6z'/%3E%3Cpath d='M130 128c0-5 4-9 9-9s9 4 9 9-4 9-9 9-9-4-9-9z'/%3E%3Cpath d='M136 128h6M139 125v6'/%3E%3C/g%3E%3C/svg%3E");
+    background-size: 160px 160px;
+  }
+  .dark .chat-doodle-bg {
+    background-image: url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23cbd5e1' stroke-opacity='0.065' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 28c0-6 5-10 12-10s12 4 12 10-5 10-12 10l-7 4 2-6c-4-2-7-4-7-8z'/%3E%3Ccircle cx='98' cy='24' r='8'/%3E%3Cpath d='M128 16l8 8-8 8-8-8z'/%3E%3Cpath d='M16 86l10-6 4 10-10 6z'/%3E%3Cpath d='M68 72c3-5 11-5 14 0 2 4-2 9-7 13-5-4-9-9-7-13z'/%3E%3Crect x='112' y='64' width='18' height='13' rx='3'/%3E%3Ccircle cx='121' cy='70.5' r='3'/%3E%3Cpath d='M32 132a10 10 0 0 1 16 0'/%3E%3Ccircle cx='40' cy='122' r='3'/%3E%3Cpath d='M86 122l12-6v16l-12-6z'/%3E%3Cpath d='M130 128c0-5 4-9 9-9s9 4 9 9-4 9-9 9-9-4-9-9z'/%3E%3Cpath d='M136 128h6M139 125v6'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  /* Dark WhatsApp call doodle backdrop */
+  .call-doodle-bg {
+    background-color: #0b141a;
+    background-image: url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.055' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 28c0-6 5-10 12-10s12 4 12 10-5 10-12 10l-7 4 2-6c-4-2-7-4-7-8z'/%3E%3Ccircle cx='98' cy='24' r='8'/%3E%3Cpath d='M128 16l8 8-8 8-8-8z'/%3E%3Cpath d='M16 86l10-6 4 10-10 6z'/%3E%3Cpath d='M68 72c3-5 11-5 14 0 2 4-2 9-7 13-5-4-9-9-7-13z'/%3E%3Crect x='112' y='64' width='18' height='13' rx='3'/%3E%3Ccircle cx='121' cy='70.5' r='3'/%3E%3Cpath d='M32 132a10 10 0 0 1 16 0'/%3E%3Ccircle cx='40' cy='122' r='3'/%3E%3Cpath d='M86 122l12-6v16l-12-6z'/%3E%3Cpath d='M130 128c0-5 4-9 9-9s9 4 9 9-4 9-9 9-9-4-9-9z'/%3E%3Cpath d='M136 128h6M139 125v6'/%3E%3C/g%3E%3C/svg%3E");
+    background-size: 160px 160px;
+  }
+
   .typing-dot {
     width: 6px;
     height: 6px;
@@ -158,12 +261,25 @@
     }
   }
   .msg-enter {
-    animation: msgEnter 0.18s ease-out;
+    animation: msgEnter 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   }
   @keyframes msgEnter {
     from {
       opacity: 0;
-      transform: translateY(6px);
+      transform: translateY(6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  .sheet-enter {
+    animation: sheetEnter 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes sheetEnter {
+    from {
+      opacity: 0;
+      transform: translateY(14px);
     }
     to {
       opacity: 1;
@@ -172,15 +288,13 @@
   }
   .animated-gradient {
     background: linear-gradient(
-      120deg,
-      oklch(0.62 0.18 165) 0%,
-      oklch(0.65 0.20 200) 25%,
-      oklch(0.6 0.22 280) 50%,
-      oklch(0.65 0.20 200) 75%,
-      oklch(0.62 0.18 165) 100%
+      125deg,
+      var(--color-primary) 0%,
+      color-mix(in srgb, var(--color-primary) 75%, #0ea5e9) 50%,
+      var(--color-primary-glow) 100%
     );
-    background-size: 300% 300%;
-    animation: gradientShift 12s ease infinite;
+    background-size: 200% 200%;
+    animation: gradientShift 10s ease infinite;
   }
   @keyframes gradientShift {
     0%,
@@ -192,25 +306,25 @@
     }
   }
   .glow-ring {
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--color-primary) 30%, transparent),
-      0 10px 40px -10px color-mix(in oklab, var(--color-primary) 40%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-primary) 26%, transparent),
+      0 10px 30px -10px color-mix(in srgb, var(--color-primary) 32%, transparent);
   }
   .pulse-ring::after {
     content: "";
     position: absolute;
-    inset: -6px;
+    inset: -8px;
     border-radius: 9999px;
     border: 2px solid var(--color-primary);
-    animation: pulseRing 1.6s ease-out infinite;
+    animation: pulseRing 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
     pointer-events: none;
   }
   @keyframes pulseRing {
     0% {
-      transform: scale(0.9);
-      opacity: 0.8;
+      transform: scale(0.92);
+      opacity: 0.75;
     }
     100% {
-      transform: scale(1.4);
+      transform: scale(1.36);
       opacity: 0;
     }
   }
@@ -233,88 +347,43 @@
     }
   }
 
-  /* === LIQUID GLASS & GPU SHIMMER (Feature 4) === */
+  /* Clean Surface & Glass Utilities for both Light & Dark */
   .liquid-glass {
-    background: color-mix(in oklab, var(--color-card) 74%, transparent);
-    backdrop-filter: blur(22px) saturate(165%);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
-    border: 1px solid color-mix(in oklab, var(--color-foreground) 10%, transparent);
-    box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
-      0 12px 32px -12px rgba(15, 23, 42, 0.16);
+    background: color-mix(in srgb, var(--color-card) 92%, transparent);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border-color: var(--color-border);
   }
   .dark .liquid-glass {
-    background: color-mix(in oklab, var(--color-card) 68%, transparent);
-    border-color: rgba(255, 255, 255, 0.1);
-    box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
-      0 16px 38px -14px rgba(0, 0, 0, 0.55);
+    background: color-mix(in srgb, var(--color-card) 88%, transparent);
+    border-color: var(--color-border);
   }
   .liquid-glass-card {
-    background: linear-gradient(
-      145deg,
-      color-mix(in oklab, var(--color-card) 86%, rgba(255, 255, 255, 0.16)),
-      color-mix(in oklab, var(--color-secondary) 65%, transparent)
-    );
-    backdrop-filter: blur(16px) saturate(150%);
-    -webkit-backdrop-filter: blur(16px) saturate(150%);
-    border: 1px solid color-mix(in oklab, var(--color-border) 75%, rgba(255, 255, 255, 0.25));
-    box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.26),
-      0 8px 24px -10px rgba(15, 23, 42, 0.14);
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    box-shadow: 0 1px 2px rgba(17, 27, 33, 0.04);
   }
   .dark .liquid-glass-card {
-    background: linear-gradient(
-      145deg,
-      color-mix(in oklab, var(--color-card) 78%, rgba(255, 255, 255, 0.06)),
-      color-mix(in oklab, var(--color-secondary) 55%, transparent)
-    );
-    border-color: rgba(255, 255, 255, 0.11);
-    box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
-      0 12px 28px -12px rgba(0, 0, 0, 0.5);
+    background: var(--color-secondary);
+    border-color: var(--color-border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   }
 
   .shimmer-sweep {
     position: relative;
-    overflow: hidden;
-  }
-  .shimmer-sweep::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    transform: translateX(-110%);
-    background: linear-gradient(
-      105deg,
-      transparent 20%,
-      rgba(255, 255, 255, 0.26) 48%,
-      rgba(255, 255, 255, 0.06) 62%,
-      transparent 80%
-    );
-    animation: shimmerSlide 4.2s ease-in-out infinite;
-    pointer-events: none;
-  }
-  @keyframes shimmerSlide {
-    0%,
-    60% {
-      transform: translateX(-115%);
-    }
-    100% {
-      transform: translateX(120%);
-    }
   }
 
   .badge-shimmer-gold {
-    background: linear-gradient(135deg, #f59e0b 0%, #fde047 45%, #d97706 100%);
-    box-shadow: 0 2px 10px -2px rgba(245, 158, 11, 0.55);
+    background: linear-gradient(135deg, #facc15 0%, #eab308 55%, #ca8a04 100%);
+    box-shadow: 0 2px 8px -2px rgba(234, 179, 8, 0.45);
   }
   .badge-shimmer-silver {
-    background: linear-gradient(135deg, #94a3b8 0%, #f1f5f9 48%, #64748b 100%);
-    box-shadow: 0 2px 10px -2px rgba(148, 163, 184, 0.5);
+    background: linear-gradient(135deg, #e2e8f0 0%, #94a3b8 55%, #64748b 100%);
+    box-shadow: 0 2px 8px -2px rgba(100, 116, 139, 0.4);
   }
   .badge-shimmer-blue {
-    background: linear-gradient(135deg, #2563eb 0%, #38bdf8 50%, #1d4ed8 100%);
-    box-shadow: 0 2px 10px -2px rgba(56, 189, 248, 0.5);
+    background: linear-gradient(135deg, #38bdf8 0%, #1d9bf0 55%, #0284c7 100%);
+    box-shadow: 0 2px 8px -2px rgba(29, 155, 240, 0.45);
   }
 
   .pb-safe {
@@ -325,71 +394,90 @@
   }
 }
 
-/* === CHAT THEMES === */
+/* === CHAT WALLPAPER THEMES === */
 [data-chat-theme="default"] {
-  --chat-bg: linear-gradient(
-    to bottom,
-    var(--color-background),
-    color-mix(in oklab, var(--color-secondary) 40%, transparent)
-  );
+  --chat-bg: var(--chat-canvas);
 }
 [data-chat-theme="emerald"] {
-  --bubble-out: oklch(0.62 0.18 165);
-  --bubble-out-foreground: oklch(0.99 0 0);
-  --bubble-in: oklch(0.98 0.01 165);
-  --bubble-in-foreground: oklch(0.2 0.04 165);
-  --chat-bg: linear-gradient(135deg, oklch(0.96 0.04 165), oklch(0.93 0.05 180));
-  color: oklch(0.2 0.04 165);
+  --bubble-out: #d9fdd3;
+  --bubble-out-foreground: #111b21;
+  --bubble-in: #ffffff;
+  --bubble-in-foreground: #111b21;
+  --chat-bg: #e5f5eb;
+}
+.dark [data-chat-theme="emerald"] {
+  --bubble-out: #005c4b;
+  --bubble-out-foreground: #e9edef;
+  --bubble-in: #202c33;
+  --bubble-in-foreground: #e9edef;
+  --chat-bg: #081c17;
 }
 [data-chat-theme="ocean"] {
-  --bubble-out: oklch(0.55 0.18 240);
-  --bubble-out-foreground: oklch(0.99 0 0);
-  --bubble-in: oklch(0.97 0.02 240);
-  --bubble-in-foreground: oklch(0.18 0.04 240);
-  --chat-bg: linear-gradient(135deg, oklch(0.94 0.04 230), oklch(0.9 0.06 250));
-  color: oklch(0.18 0.04 240);
+  --bubble-out: #dbeafe;
+  --bubble-out-foreground: #0f172a;
+  --bubble-in: #ffffff;
+  --bubble-in-foreground: #0f172a;
+  --chat-bg: #e8f1fb;
+}
+.dark [data-chat-theme="ocean"] {
+  --bubble-out: #0b4a6f;
+  --bubble-out-foreground: #e9edef;
+  --bubble-in: #1e293b;
+  --bubble-in-foreground: #e9edef;
+  --chat-bg: #091522;
 }
 [data-chat-theme="sunset"] {
-  --bubble-out: oklch(0.65 0.2 30);
-  --bubble-out-foreground: oklch(0.99 0 0);
-  --bubble-in: oklch(0.98 0.02 60);
-  --bubble-in-foreground: oklch(0.22 0.04 30);
-  --chat-bg: linear-gradient(135deg, oklch(0.95 0.06 60), oklch(0.9 0.08 20));
-  color: oklch(0.22 0.04 30);
+  --bubble-out: #ffedd5;
+  --bubble-out-foreground: #1c1917;
+  --bubble-in: #ffffff;
+  --bubble-in-foreground: #1c1917;
+  --chat-bg: #f9efe5;
+}
+.dark [data-chat-theme="sunset"] {
+  --bubble-out: #7c2d12;
+  --bubble-out-foreground: #fff7ed;
+  --bubble-in: #292524;
+  --bubble-in-foreground: #f5f5f4;
+  --chat-bg: #17110e;
 }
 [data-chat-theme="midnight"] {
-  --bubble-out: oklch(0.45 0.16 280);
-  --bubble-out-foreground: oklch(0.99 0 0);
-  --bubble-in: oklch(0.22 0.03 270);
-  --bubble-in-foreground: oklch(0.96 0.005 240);
-  --chat-bg: linear-gradient(135deg, oklch(0.16 0.03 270), oklch(0.22 0.05 290));
-  color: oklch(0.96 0.005 240);
+  --bubble-out: #312e81;
+  --bubble-out-foreground: #f8fafc;
+  --bubble-in: #1e293b;
+  --bubble-in-foreground: #f8fafc;
+  --chat-bg: #0f172a;
 }
 [data-chat-theme="rose"] {
-  --bubble-out: oklch(0.62 0.2 0);
-  --bubble-out-foreground: oklch(0.99 0 0);
-  --bubble-in: oklch(0.98 0.02 0);
-  --bubble-in-foreground: oklch(0.22 0.04 0);
-  --chat-bg: linear-gradient(135deg, oklch(0.96 0.04 0), oklch(0.92 0.06 350));
-  color: oklch(0.22 0.04 0);
+  --bubble-out: #ffe4e6;
+  --bubble-out-foreground: #1f2937;
+  --bubble-in: #ffffff;
+  --bubble-in-foreground: #1f2937;
+  --chat-bg: #fbf0f2;
+}
+.dark [data-chat-theme="rose"] {
+  --bubble-out: #881337;
+  --bubble-out-foreground: #fff1f2;
+  --bubble-in: #271a22;
+  --bubble-in-foreground: #f9fafb;
+  --chat-bg: #160c11;
 }
 
 .chat-surface {
-  background: var(--chat-bg, transparent);
+  background-color: var(--chat-bg, var(--chat-canvas));
 }
 .read-tick {
-  color: oklch(0.55 0.2 230);
+  color: var(--read-tick, #53bdeb);
 }
 
 .google-signin-button {
-  height: 40px;
+  height: 44px;
   gap: 10px;
-  padding-inline: 12px;
+  padding-inline: 14px;
   background-color: #131314;
-  border-color: #8e918f;
+  border-color: #3f4347;
   color: #e3e3e3;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 20px;
 }
 .google-signin-button:hover:not(:disabled) {

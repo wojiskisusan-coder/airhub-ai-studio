@@ -13,15 +13,21 @@ import {
   where,
 } from 'firebase/firestore';
 import {
-  Copy,
-  Crown,
+  ArrowLeft,
+  CircleDot,
   Globe,
   Lock,
-  LogOut,
   MessageCircle,
+  Moon,
+  MoreVertical,
+  Phone,
+  Plus,
+  QrCode,
   Search,
   Settings,
-  UserPlus,
+  ShieldCheck,
+  Sun,
+  UserCircle2,
   Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -33,6 +39,7 @@ import {
   EncryptedMessageDoc,
   GroupDoc,
   GroupMessageDoc,
+  StatusUpdateDoc,
   UserPrivateAccount,
   UserPublicProfile,
 } from './types/chat';
@@ -83,12 +90,26 @@ import { ChatView } from './components/ChatView';
 import { FriendsPanel } from './components/FriendsPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { VerifiedBadge } from './components/VerifiedBadge';
+import { VerifiedBadge, VerifiedSealSvg } from './components/VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './components/ui/avatar';
 import { Button } from './components/ui/button';
 import { Toaster } from './components/ui/sonner';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 
+const UpdatesView = lazy(() =>
+  import('./components/UpdatesView').then((m) => ({ default: m.UpdatesView }))
+);
+const CommunitiesView = lazy(() =>
+  import('./components/CommunitiesView').then((m) => ({ default: m.CommunitiesView }))
+);
+const CallsView = lazy(() =>
+  import('./components/CallsView').then((m) => ({ default: m.CallsView }))
+);
+const AccountHubView = lazy(() =>
+  import('./components/AccountHubView').then((m) => ({ default: m.AccountHubView }))
+);
+const ProfileQrModal = lazy(() =>
+  import('./components/ProfileQrModal').then((m) => ({ default: m.ProfileQrModal }))
+);
 const ContactInfoDrawer = lazy(() =>
   import('./components/ContactInfoDrawer').then((m) => ({ default: m.ContactInfoDrawer }))
 );
@@ -136,11 +157,20 @@ interface LiveTransferOverride {
   createdAtMs: number;
 }
 
+type PrimarySection = 'chats' | 'updates' | 'communities' | 'calls' | 'directory' | 'account';
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const [colorMode, setColorMode] = useState<'light' | 'dark'>(() => {
+    if (typeof document !== 'undefined') {
+      return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+    }
+    return 'light';
+  });
 
   const [profiles, setProfiles] = useState<UserPublicProfile[]>([]);
   const [extraPeers, setExtraPeers] = useState<UserPublicProfile[]>([]);
@@ -163,6 +193,7 @@ export default function App() {
   const [rawMessagesByGroup, setRawMessagesByGroup] = useState<Record<string, GroupMessageDoc[]>>({});
   const [decryptedGroupMessages, setDecryptedGroupMessages] = useState<DecryptedGroupMessage[]>([]);
   const [activeGroupAesKey, setActiveGroupAesKey] = useState<CryptoKey | null>(null);
+  const [statuses, setStatuses] = useState<StatusUpdateDoc[]>([]);
 
   const [onlineAccounts, setOnlineAccounts] = useState<string[]>([]);
   const [typingByAccount, setTypingByAccount] = useState<Record<string, string | null>>({});
@@ -177,12 +208,14 @@ export default function App() {
 
   const [selectedPeerId, setSelectedPeerId] = useState<string>('');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
-  const [sidebarTab, setSidebarTab] = useState<'chats' | 'friends'>('chats');
+  const [activeSection, setActiveSection] = useState<PrimarySection>('chats');
   const [showInfoDrawer, setShowInfoDrawer] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean>(false);
   const [groupCreateOpen, setGroupCreateOpen] = useState<boolean>(false);
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
+  const [qrOpen, setQrOpen] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   const [blockedUids, setBlockedUids] = useState<string[]>(() => {
     try {
@@ -218,9 +251,27 @@ export default function App() {
   const autoGoldSyncedRef = useRef<boolean>(false);
   const aesKeyCacheRef = useRef<Map<string, CryptoKey>>(new Map());
   const importedKeysRef = useRef<Map<string, CryptoKey>>(new Map());
+  const deepLinkHandledRef = useRef<boolean>(false);
   const [typingClockMs, setTypingClockMs] = useState<number>(() => Date.now());
 
   const isSuperAdmin = isSuperAdminEmail(firebaseUser?.email);
+
+  const toggleColorMode = () => {
+    setColorMode((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      document.documentElement.classList.toggle('dark', next === 'dark');
+      try {
+        localStorage.setItem('airhub_color_mode', next);
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute('content', next === 'dark' ? '#0B141A' : '#1DAB61');
+        }
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // 1. Auth State Listener
   useEffect(() => {
@@ -235,6 +286,7 @@ export default function App() {
         aesKeyCacheRef.current.clear();
         importedKeysRef.current.clear();
         autoGoldSyncedRef.current = false;
+        deepLinkHandledRef.current = false;
         typingTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
         typingTimersRef.current.clear();
         setProfiles([]);
@@ -254,6 +306,7 @@ export default function App() {
         setRawMessagesByGroup({});
         setDecryptedGroupMessages([]);
         setActiveGroupAesKey(null);
+        setStatuses([]);
         setTransferOverrides({});
         setActiveConversationKey(null);
         setOnlineAccounts([]);
@@ -293,7 +346,7 @@ export default function App() {
     });
   }, [firebaseUser?.uid, ownProfile?.uid, ownProfile?.verifiedBadge, isSuperAdmin]);
 
-  // 2. Automatic multi-device E2EE keyring synchronization (preserves all historical keys)
+  // 2. Automatic multi-device E2EE keyring synchronization
   useEffect(() => {
     if (!firebaseUser) return;
     let mounted = true;
@@ -437,7 +490,7 @@ export default function App() {
     privateSettings?.e2eeKeyHistory?.length,
   ]);
 
-  // 3. Firestore Listeners (Users, Private Settings, Conversations, Groups/Communities, Multi-Party Calls)
+  // 3. Firestore Listeners (Users, Private Settings, Conversations, Groups/Communities, Statuses, Multi-Party Calls)
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
 
@@ -524,6 +577,20 @@ export default function App() {
       }
     );
 
+    const statusesQuery = query(
+      collection(db, 'statuses'),
+      where('isPublic', '==', true)
+    );
+    const unsubStatuses = onSnapshot(
+      statusesQuery,
+      (snap) => {
+        setStatuses(snap.docs.map((d) => d.data() as StatusUpdateDoc));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'statuses');
+      }
+    );
+
     const callerQuery = query(collection(db, 'calls'), where('callerId', '==', uid));
     const calleeQuery = query(collection(db, 'calls'), where('calleeId', '==', uid));
     const participantQuery = query(
@@ -554,11 +621,37 @@ export default function App() {
       unsubConvs();
       unsubJoinedGroups();
       unsubPublicGroups();
+      unsubStatuses();
       unsubCaller();
       unsubCallee();
       unsubParticipant();
     };
   }, [authReady, firebaseUser?.uid]);
+
+  // Handle ?u=handle deep link from QR share codes
+  useEffect(() => {
+    if (deepLinkHandledRef.current || !ownProfile || profiles.length === 0) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const target = params.get('u');
+    if (!target) {
+      deepLinkHandledRef.current = true;
+      return;
+    }
+    const clean = target.replace(/^@/, '').toLowerCase();
+    const match = profiles.find(
+      (p) =>
+        p.uid !== ownProfile.uid &&
+        (p.handle.replace(/^@/, '').toLowerCase() === clean || p.uid.toLowerCase() === clean)
+    );
+    if (match) {
+      deepLinkHandledRef.current = true;
+      setSelectedGroupId('');
+      setSelectedPeerId(match.uid);
+      setActiveSection('chats');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [ownProfile, profiles]);
 
   // 4A. Attach per-conversation encrypted 1:1 message listeners
   const conversationIdsKey = useMemo(
@@ -657,7 +750,7 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid, joinedGroupIdsKey]);
 
-  // 5. WebSocket realtime events (presence, 1:1 + group typing, attachment progress)
+  // 5. WebSocket realtime events
   useEffect(() => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
@@ -838,6 +931,13 @@ export default function App() {
     if (!selectedGroupId) return null;
     return allGroups.find((g) => g.id === selectedGroupId) || null;
   }, [allGroups, selectedGroupId]);
+
+  const activeStatusAuthorIds = useMemo(() => {
+    const now = Date.now();
+    return Array.from(
+      new Set(statuses.filter((s) => s.expiresAtMs > now).map((s) => s.authorId))
+    );
+  }, [statuses]);
 
   // 6A. Client-side Multi-Key E2EE Decryption (1:1 messages)
   useEffect(() => {
@@ -1311,9 +1411,14 @@ export default function App() {
     };
   }, [activeGroup?.id, activeGroup?.groupKey]);
 
+  const allCallHistory = useMemo(
+    () => [...callerCalls, ...calleeCalls, ...participantCalls],
+    [callerCalls, calleeCalls, participantCalls]
+  );
+
   const activeCall = useMemo(() => {
     const byId = new Map<string, CallSessionDoc>();
-    for (const c of [...callerCalls, ...calleeCalls, ...participantCalls]) {
+    for (const c of allCallHistory) {
       if (c.status !== 'ended') byId.set(c.id, c);
     }
     return (
@@ -1321,7 +1426,7 @@ export default function App() {
         (a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)
       )[0] || null
     );
-  }, [callerCalls, calleeCalls, participantCalls]);
+  }, [allCallHistory]);
 
   useEffect(() => {
     setPwaCallBusy(Boolean(activeCall));
@@ -1408,6 +1513,11 @@ export default function App() {
       .map((entry) => entry.name);
   }, [groupTypingByGroup, activeGroup]);
 
+  const totalUnreadCount = useMemo(
+    () => Object.values(unreadByPeer).reduce((acc, n) => acc + (n || 0), 0),
+    [unreadByPeer]
+  );
+
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
@@ -1471,7 +1581,7 @@ export default function App() {
   const handleStartChatFromDirectory = (peer: UserPublicProfile) => {
     setExtraPeers((prev) => (prev.some((p) => p.uid === peer.uid) ? prev : [peer, ...prev]));
     handleSelectPeer(peer.uid);
-    setSidebarTab('chats');
+    setActiveSection('chats');
   };
 
   const handleBlockUser = (uid: string) => {
@@ -1704,16 +1814,6 @@ export default function App() {
     }
   };
 
-  const copyMyId = async () => {
-    if (!currentUser) return;
-    try {
-      await navigator.clipboard.writeText(currentUser.uid);
-      toast.success('Your AirHub ID copied');
-    } catch {
-      toast.error('Unable to copy ID');
-    }
-  };
-
   if (!authReady || (firebaseUser && (!profileLoaded || !privateLoaded))) {
     return (
       <>
@@ -1749,153 +1849,346 @@ export default function App() {
     );
   }
 
+  const accessTier = currentUser.verifiedBadge || 'none';
   const hasActiveRoom = Boolean(activePeer || activeGroup);
+  const isAccountScreenMobile = !hasActiveRoom && activeSection === 'account';
+
+  const sectionTitle =
+    activeSection === 'updates'
+      ? 'Updates'
+      : activeSection === 'communities'
+      ? 'Communities'
+      : activeSection === 'calls'
+      ? 'Calls'
+      : activeSection === 'directory'
+      ? 'Directory'
+      : activeSection === 'account'
+      ? 'Profile'
+      : 'AirHub';
+
+  const navItems: Array<{
+    id: PrimarySection;
+    label: string;
+    icon: typeof MessageCircle;
+    badge?: number;
+  }> = [
+    { id: 'chats', label: 'Chats', icon: MessageCircle, badge: totalUnreadCount },
+    { id: 'updates', label: 'Updates', icon: CircleDot },
+    { id: 'communities', label: 'Communities', icon: Users },
+    { id: 'calls', label: 'Calls', icon: Phone },
+  ];
+
+  const handleDesktopNavClick = (section: PrimarySection) => {
+    setActiveSection(section);
+    if (section === 'account') {
+      setSelectedPeerId('');
+      setSelectedGroupId('');
+    }
+  };
 
   return (
-    <div className="h-[100dvh] flex bg-background text-foreground overflow-hidden">
-      {/* Sidebar */}
-      <aside
-        className={`${
-          hasActiveRoom ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[368px] border-r border-border flex-col bg-card shrink-0`}
-      >
-        <header className="px-3.5 py-3.5 border-b border-border/70 liquid-glass flex items-center gap-2.5 pt-safe">
-          <Avatar className="w-10 h-10 ring-2 ring-primary/30 shrink-0">
-            {currentUser.avatarUrl && (
-              <AvatarImage src={currentUser.avatarUrl} alt={currentUser.displayName} />
-            )}
-            <AvatarFallback
-              className="text-white font-semibold"
-              style={{ backgroundColor: currentUser.accentColor }}
-            >
-              {currentUser.displayName.charAt(0).toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
+    <div
+      data-access-tier={accessTier}
+      className="h-[100dvh] flex bg-background text-foreground overflow-hidden"
+    >
+      {/* Desktop Far-Left WhatsApp Navigation Rail */}
+      <aside className="hidden md:flex w-[68px] shrink-0 bg-rail border-r border-border flex-col items-center justify-between py-3 px-1.5 z-20">
+        <div className="flex flex-col items-center gap-1.5 w-full">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleDesktopNavClick(item.id)}
+                title={item.label}
+                className={`relative w-12 h-11 rounded-2xl grid place-items-center transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-accent text-accent-foreground'
+                    : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                {item.badge && item.badge > 0 ? (
+                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
 
-          <div className="flex-1 min-w-0">
-            <div className="font-semibold truncate flex items-center gap-1.5">
-              <span className="truncate">{currentUser.displayName}</span>
-              <VerifiedBadge
-                tier={currentUser.verifiedBadge}
-                perks={currentUser.badgePerks}
-                size="sm"
-                interactive
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => void copyMyId()}
-              className="text-xs text-muted-foreground hover:text-primary flex items-center gap-1 cursor-pointer"
-            >
-              <Copy className="w-3 h-3" /> Copy my ID
-            </button>
-          </div>
-
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-10 w-10 shrink-0"
-            onClick={() => setGlobalSearchOpen(true)}
-            title="Global account & community search"
-          >
-            <Search className="w-4 h-4" />
-          </Button>
-
-          {isSuperAdmin && (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="h-10 w-10 shrink-0 text-amber-500 hover:bg-amber-500/15"
-              onClick={() => setAdminOpen(true)}
-              title="Super Admin Console"
-            >
-              <Crown className="w-4 h-4" />
-            </Button>
-          )}
-
-          <PWAInstallButton compact />
-
-          <Suspense
-            fallback={
-              <Button size="icon" variant="ghost" className="h-10 w-10 shrink-0" title="Settings">
-                <Settings className="w-4 h-4" />
-              </Button>
-            }
-          >
-            <SettingsDialog
-              me={currentUser}
-              privateSettings={privateSettings}
-              activeTheme={activeChatTheme}
-              hasLocalPrivateKey={Boolean(myPrivateKey)}
-              open={settingsOpen}
-              onOpenChange={setSettingsOpen}
-              onThemeChange={handleChangeChatTheme}
-              onOpenMediaPermissions={() =>
-                setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
-              }
-              onKeysUpdated={(pk) => {
-                setMyPrivateKey(pk);
-                if (firebaseUser) {
-                  void loadAllLocalIdentityKeys(firebaseUser.uid).then((keys) => {
-                    setSyncedIdentityRing(keys);
-                    if (keys[0]) setMyPublicKeyX(keys[0].x);
-                  });
-                }
-              }}
-              onSignOut={() => {
-                setSettingsOpen(false);
-                void handleSignOut();
-              }}
-              trigger={
-                <Button size="icon" variant="ghost" className="h-10 w-10 shrink-0" title="Settings">
-                  <Settings className="w-4 h-4" />
-                </Button>
-              }
-            />
-          </Suspense>
-
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-10 w-10 shrink-0"
-            onClick={() => void handleSignOut()}
-            title="Sign out"
-          >
-            <LogOut className="w-4 h-4" />
-          </Button>
-        </header>
-
-        {/* Global Search Quick Bar */}
-        <div className="px-3 pt-3">
           <button
             type="button"
-            onClick={() => setGlobalSearchOpen(true)}
-            className="w-full min-h-[42px] rounded-xl liquid-glass-card px-3 text-xs text-muted-foreground hover:text-foreground flex items-center gap-2 cursor-pointer transition-colors"
+            onClick={() => handleDesktopNavClick('directory')}
+            title="Global Directory"
+            className={`w-12 h-11 rounded-2xl grid place-items-center transition-colors cursor-pointer ${
+              activeSection === 'directory'
+                ? 'bg-accent text-accent-foreground'
+                : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+            }`}
           >
-            <Globe className="w-4 h-4 text-primary shrink-0" />
-            <span className="truncate flex-1 text-left">
-              Search global accounts, skills, or communities…
-            </span>
+            <Globe className="w-5 h-5" />
           </button>
         </div>
 
-        <Tabs
-          value={sidebarTab}
-          onValueChange={(v) => setSidebarTab(v as 'chats' | 'friends')}
-          className="flex-1 flex flex-col min-h-0"
-        >
-          <TabsList className="m-3 grid grid-cols-2">
-            <TabsTrigger value="chats">
-              <MessageCircle className="w-4 h-4 mr-2" />
-              Chats
-            </TabsTrigger>
-            <TabsTrigger value="friends">
-              <UserPlus className="w-4 h-4 mr-2" />
-              Directory
-            </TabsTrigger>
-          </TabsList>
+        <div className="flex flex-col items-center gap-1.5 w-full">
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setAdminOpen(true)}
+              title="Super Admin Console"
+              className="w-11 h-11 rounded-2xl hover:bg-amber-500/15 grid place-items-center cursor-pointer"
+            >
+              <VerifiedSealSvg tier="gold" className="w-5 h-5" />
+            </button>
+          )}
 
-          <TabsContent value="chats" className="flex-1 min-h-0 m-0">
+          <button
+            type="button"
+            onClick={toggleColorMode}
+            title={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
+          >
+            {colorMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQrOpen(true)}
+            title="QR Profile Share"
+            className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
+          >
+            <QrCode className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Settings"
+            className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
+          >
+            <Settings className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDesktopNavClick('account')}
+            title="Account Profile"
+            className={`w-11 h-11 rounded-full grid place-items-center transition-all cursor-pointer ${
+              activeSection === 'account' ? 'ring-2 ring-primary' : 'hover:ring-2 hover:ring-border'
+            }`}
+          >
+            <Avatar className="w-8 h-8">
+              {currentUser.avatarUrl && (
+                <AvatarImage src={currentUser.avatarUrl} alt={currentUser.displayName} />
+              )}
+              <AvatarFallback
+                className="text-white text-xs font-semibold"
+                style={{ backgroundColor: currentUser.accentColor }}
+              >
+                {currentUser.displayName.charAt(0).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          </button>
+        </div>
+      </aside>
+
+      {/* Master List Column (Mobile Primary Screen OR Desktop Middle Column) */}
+      <aside
+        className={`${
+          hasActiveRoom || isAccountScreenMobile ? 'hidden md:flex' : 'flex'
+        } relative w-full md:w-[372px] lg:w-[390px] border-r border-border flex-col bg-card shrink-0 min-h-0`}
+      >
+        {/* Top WhatsApp Header */}
+        <header className="px-4 py-3 border-b border-border/70 bg-card flex items-center justify-between gap-2 shrink-0 pt-safe">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-xl font-bold tracking-tight truncate">
+              {sectionTitle === 'AirHub' ? (
+                <span className="flex items-center gap-1.5">
+                  <span className="text-primary">AirHub</span>
+                  <VerifiedBadge
+                    tier={currentUser.verifiedBadge}
+                    perks={currentUser.badgePerks}
+                    size="sm"
+                    interactive
+                  />
+                </span>
+              ) : (
+                sectionTitle
+              )}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-10 w-10 rounded-full"
+              onClick={() => setQrOpen(true)}
+              title="Share Profile QR Code"
+            >
+              <QrCode className="w-5 h-5" />
+            </Button>
+
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-10 w-10 rounded-full"
+              onClick={() => setGlobalSearchOpen(true)}
+              title="Global directory & community search"
+            >
+              <Search className="w-5 h-5" />
+            </Button>
+
+            <Button
+              size="icon"
+              variant="ghost"
+              className="md:hidden h-10 w-10 rounded-full"
+              onClick={toggleColorMode}
+              title={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {colorMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </Button>
+
+            <div className="relative">
+              <Button
+                size="icon"
+                variant={mobileMenuOpen ? 'secondary' : 'ghost'}
+                className="h-10 w-10 rounded-full"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                title="Menu"
+              >
+                <MoreVertical className="w-5 h-5" />
+              </Button>
+
+              {mobileMenuOpen && (
+                <div
+                  onMouseLeave={() => setMobileMenuOpen(false)}
+                  className="absolute right-0 top-full mt-1.5 w-52 rounded-2xl bg-popover border border-border shadow-xl p-1.5 z-40 sheet-enter"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setGroupCreateOpen(true);
+                    }}
+                    className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-secondary flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Users className="w-4 h-4 text-primary" />
+                    <span>New group / community</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setActiveSection('directory');
+                    }}
+                    className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-secondary flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Globe className="w-4 h-4 text-primary" />
+                    <span>Global directory</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setActiveSection('account');
+                      setSelectedPeerId('');
+                      setSelectedGroupId('');
+                    }}
+                    className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-secondary flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <UserCircle2 className="w-4 h-4 text-primary" />
+                    <span>Account &amp; Profile</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-secondary flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4 text-primary" />
+                    <span>Settings</span>
+                  </button>
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setAdminOpen(true);
+                      }}
+                      className="w-full h-10 px-3 rounded-xl text-left text-xs font-semibold hover:bg-amber-500/10 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <VerifiedSealSvg tier="gold" className="w-4 h-4" />
+                      <span>Super Admin Console</span>
+                    </button>
+                  )}
+                  <div className="px-2 pt-1 mt-1 border-t border-border/60">
+                    <PWAInstallButton />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Master Section Content */}
+        <div className="flex-1 flex flex-col min-h-0">
+          {activeSection === 'updates' ? (
+            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading updates…</div>}>
+              <UpdatesView
+                currentUser={currentUser}
+                statuses={statuses}
+                publicCommunities={publicCommunities}
+                allUsers={mergedProfiles}
+                onOpenCommunity={(grp) => handleSelectGroup(grp.id)}
+                onCreateChannel={() => setGroupCreateOpen(true)}
+                onReplyToAuthor={(uid) => handleSelectPeer(uid)}
+                mode="sidebar"
+              />
+            </Suspense>
+          ) : activeSection === 'communities' ? (
+            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading communities…</div>}>
+              <CommunitiesView
+                currentUser={currentUser}
+                groups={joinedGroups}
+                publicCommunities={publicCommunities}
+                onCreateCommunity={() => setGroupCreateOpen(true)}
+                onBrowsePublic={() => setGlobalSearchOpen(true)}
+                onSelectGroup={(grp) => handleSelectGroup(grp.id)}
+                mode="sidebar"
+              />
+            </Suspense>
+          ) : activeSection === 'calls' ? (
+            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading calls…</div>}>
+              <CallsView
+                currentUser={currentUser}
+                calls={allCallHistory}
+                contacts={contacts}
+                onStartCall={(peer, mode) => void handleRequestCallStart(mode, peer)}
+                onStartGroupCallModal={() => setGroupCreateOpen(true)}
+                mode="sidebar"
+              />
+            </Suspense>
+          ) : activeSection === 'directory' ? (
+            <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
+              <FriendsPanel
+                me={currentUser}
+                contacts={contacts}
+                onlineAccounts={onlineAccounts}
+                blockedUids={blockedUids}
+                onBlockUser={handleBlockUser}
+                onUnblockUser={handleUnblockUser}
+                onStartChat={handleStartChatFromDirectory}
+                onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
+                onCreateGroup={() => setGroupCreateOpen(true)}
+              />
+            </div>
+          ) : (
             <ChatList
               me={currentUser}
               contacts={contacts}
@@ -1906,88 +2199,78 @@ export default function App() {
               typingByAccount={effectiveTypingByAccount}
               unreadByPeer={unreadByPeer}
               blockedUids={blockedUids}
+              activeStatusAuthorIds={activeStatusAuthorIds}
               activePeerId={activePeer?.uid || ''}
               activeGroupId={activeGroup?.id || ''}
               onSelect={handleSelectPeer}
               onSelectGroup={handleSelectGroup}
               onCreateGroup={() => setGroupCreateOpen(true)}
+              onOpenDirectory={() => setGlobalSearchOpen(true)}
             />
-          </TabsContent>
-
-          <TabsContent value="friends" className="flex-1 min-h-0 m-0 overflow-y-auto scrollbar-thin">
-            <FriendsPanel
-              me={currentUser}
-              contacts={contacts}
-              onlineAccounts={onlineAccounts}
-              blockedUids={blockedUids}
-              onBlockUser={handleBlockUser}
-              onUnblockUser={handleUnblockUser}
-              onStartChat={handleStartChatFromDirectory}
-              onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
-              onCreateGroup={() => setGroupCreateOpen(true)}
-            />
-          </TabsContent>
-        </Tabs>
-
-        {/* Thumb-friendly Mobile Bottom Navigation Bar */}
-        <nav className="md:hidden border-t border-border/70 liquid-glass px-2 py-1.5 pb-safe flex items-center justify-around gap-1">
-          <button
-            type="button"
-            onClick={() => setSidebarTab('chats')}
-            className={`min-h-[46px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-              sidebarTab === 'chats' ? 'text-primary bg-primary/10' : 'text-muted-foreground'
-            }`}
-          >
-            <MessageCircle className="w-4 h-4" />
-            <span>Chats</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setGlobalSearchOpen(true)}
-            className="min-h-[46px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-            <span>Search</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setGroupCreateOpen(true)}
-            className="min-h-[46px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <Users className="w-4 h-4" />
-            <span>New Group</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSidebarTab('friends')}
-            className={`min-h-[46px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-              sidebarTab === 'friends' ? 'text-primary bg-primary/10' : 'text-muted-foreground'
-            }`}
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Directory</span>
-          </button>
-          {isSuperAdmin && (
-            <button
-              type="button"
-              onClick={() => setAdminOpen(true)}
-              className="min-h-[46px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-amber-500 hover:bg-amber-500/10 cursor-pointer"
-            >
-              <Crown className="w-4 h-4" />
-              <span>Admin</span>
-            </button>
           )}
+        </div>
+
+        {/* Mobile Floating Action Button (FAB) */}
+        <button
+          type="button"
+          onClick={() => {
+            if (activeSection === 'communities') {
+              setGroupCreateOpen(true);
+            } else {
+              setGlobalSearchOpen(true);
+            }
+          }}
+          className="md:hidden absolute right-4 bottom-[76px] z-20 w-14 h-14 rounded-2xl bg-primary text-primary-foreground shadow-lg hover:bg-primary/90 grid place-items-center cursor-pointer transition-transform active:scale-95"
+          title={activeSection === 'communities' ? 'New community' : 'New chat or call'}
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+
+        {/* WhatsApp Mobile 4-Tab Bottom Navigation Bar */}
+        <nav className="md:hidden border-t border-border bg-card px-2 py-1.5 pb-safe flex items-center justify-around gap-1 shrink-0">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveSection(item.id)}
+                className="flex-1 flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer"
+              >
+                <span
+                  className={`relative w-14 h-8 rounded-full grid place-items-center transition-colors ${
+                    active ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                  {item.badge && item.badge > 0 ? (
+                    <span className="absolute -top-0.5 right-2 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </span>
+                <span
+                  className={`text-[11px] font-semibold ${
+                    active ? 'text-foreground' : 'text-muted-foreground'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
         </nav>
 
-        <footer className="hidden md:flex p-3 border-t border-border text-[11px] text-muted-foreground items-center gap-1.5 justify-center">
-          <Lock className="w-3 h-3" /> End-to-end encrypted · Liquid Mesh
+        <footer className="hidden md:flex px-3 py-2.5 border-t border-border text-[11px] text-muted-foreground items-center gap-1.5 justify-center shrink-0">
+          <Lock className="w-3 h-3 text-primary" /> End-to-end encrypted
         </footer>
       </aside>
 
-      {/* Main Chat / Group Panel */}
+      {/* Main Content Workspace (Active Chat/Group OR Contextual Workspace / Mobile Account Hub) */}
       <main
         className={`${
-          hasActiveRoom ? 'flex' : 'hidden md:flex'
+          hasActiveRoom || isAccountScreenMobile ? 'flex' : 'hidden md:flex'
         } flex-1 flex-col min-w-0 h-full overflow-hidden`}
       >
         <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -2004,6 +2287,7 @@ export default function App() {
                 isPeerOnline={onlineAccounts.includes(activePeer.uid)}
                 isPeerTyping={effectiveTypingByAccount[activePeer.uid] === currentUser.uid}
                 showInfoDrawer={showInfoDrawer}
+                contacts={contacts}
                 onToggleInfoDrawer={() => setShowInfoDrawer((v) => !v)}
                 onBack={() => setSelectedPeerId('')}
                 onOptimisticMessage={handleOptimisticMessage}
@@ -2028,7 +2312,7 @@ export default function App() {
             <Suspense
               fallback={
                 <div className="flex-1 grid place-items-center text-sm text-muted-foreground">
-                  Loading group…
+                  Loading room…
                 </div>
               }
             >
@@ -2066,42 +2350,161 @@ export default function App() {
                 />
               )}
             </Suspense>
+          ) : activeSection === 'account' ? (
+            <div className="flex-1 flex flex-col min-w-0 h-full">
+              <header className="md:hidden px-3 py-2.5 border-b border-border bg-card flex items-center gap-2 shrink-0 pt-safe">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-10 w-10 rounded-full"
+                  onClick={() => setActiveSection('chats')}
+                  aria-label="Back"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </Button>
+                <span className="font-bold text-base">Account &amp; Profile</span>
+              </header>
+              <Suspense fallback={null}>
+                <AccountHubView
+                  currentUser={currentUser}
+                  privateSettings={privateSettings}
+                  colorMode={colorMode}
+                  activeTheme={activeChatTheme}
+                  isSuperAdmin={isSuperAdmin}
+                  onToggleColorMode={toggleColorMode}
+                  onOpenQr={() => setQrOpen(true)}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onOpenMediaPermissions={() =>
+                    setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
+                  }
+                  onOpenAdmin={() => setAdminOpen(true)}
+                  onSignOut={() => void handleSignOut()}
+                />
+              </Suspense>
+            </div>
+          ) : activeSection === 'updates' ? (
+            <Suspense fallback={null}>
+              <UpdatesView
+                currentUser={currentUser}
+                statuses={statuses}
+                publicCommunities={publicCommunities}
+                allUsers={mergedProfiles}
+                onOpenCommunity={(grp) => handleSelectGroup(grp.id)}
+                onCreateChannel={() => setGroupCreateOpen(true)}
+                onReplyToAuthor={(uid) => handleSelectPeer(uid)}
+                mode="workspace"
+              />
+            </Suspense>
+          ) : activeSection === 'communities' ? (
+            <Suspense fallback={null}>
+              <CommunitiesView
+                currentUser={currentUser}
+                groups={joinedGroups}
+                publicCommunities={publicCommunities}
+                onCreateCommunity={() => setGroupCreateOpen(true)}
+                onBrowsePublic={() => setGlobalSearchOpen(true)}
+                onSelectGroup={(grp) => handleSelectGroup(grp.id)}
+                mode="workspace"
+              />
+            </Suspense>
+          ) : activeSection === 'calls' ? (
+            <Suspense fallback={null}>
+              <CallsView
+                currentUser={currentUser}
+                calls={allCallHistory}
+                contacts={contacts}
+                onStartCall={(peer, mode) => void handleRequestCallStart(mode, peer)}
+                onStartGroupCallModal={() => setGroupCreateOpen(true)}
+                mode="workspace"
+              />
+            </Suspense>
           ) : (
-            <div className="flex-1 grid place-items-center text-center p-8">
-              <div className="max-w-md space-y-5">
-                <div className="w-20 h-20 rounded-3xl gradient-brand mx-auto grid place-items-center shadow-xl shadow-primary/20 shimmer-sweep">
-                  <MessageCircle className="w-10 h-10 text-primary-foreground" />
+            <div className="flex-1 relative chat-surface grid place-items-center text-center p-8 overflow-hidden">
+              <div className="chat-doodle-bg" />
+              <div className="relative z-10 max-w-md space-y-5 bg-card/90 backdrop-blur-md border border-border rounded-3xl p-8 shadow-sm">
+                <div className="w-20 h-20 rounded-3xl bg-accent mx-auto grid place-items-center">
+                  <ShieldCheck className="w-10 h-10 text-primary" />
                 </div>
                 <div>
-                  <h2 className="text-2xl font-bold">Welcome to AirHub</h2>
-                  <p className="text-muted-foreground mt-2 text-sm">
-                    Select a chat, discover professionals worldwide, or launch an encrypted group &amp; multi-device video call.
+                  <h2 className="text-2xl font-bold tracking-tight">AirHub for Desktop</h2>
+                  <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
+                    Select any conversation on the left, explore public communities, or launch encrypted HD multi-device calls.
                   </p>
                 </div>
-                <div className="grid grid-cols-2 gap-3 pt-2">
+                <div className="grid grid-cols-2 gap-3 pt-1">
                   <Button
                     type="button"
                     variant="outline"
-                    className="h-12 rounded-2xl liquid-glass-card shimmer-sweep"
+                    className="h-11 rounded-full font-semibold"
                     onClick={() => setGlobalSearchOpen(true)}
                   >
                     <Globe className="w-4 h-4 text-primary mr-2" />
-                    Global Search
+                    Directory
                   </Button>
                   <Button
                     type="button"
-                    className="h-12 rounded-2xl gradient-brand text-primary-foreground shimmer-sweep"
+                    className="h-11 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
                     onClick={() => setGroupCreateOpen(true)}
                   >
                     <Users className="w-4 h-4 mr-2" />
                     New Group
                   </Button>
                 </div>
+                <p className="text-[11px] text-muted-foreground flex items-center justify-center gap-1.5 pt-2">
+                  <Lock className="w-3 h-3 text-primary" />
+                  <span>Your personal messages &amp; calls are end-to-end encrypted</span>
+                </p>
               </div>
             </div>
           )}
         </div>
       </main>
+
+      {/* Settings Dialog (Available everywhere via Rail / Menu / Account Hub) */}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsDialog
+            me={currentUser}
+            privateSettings={privateSettings}
+            activeTheme={activeChatTheme}
+            colorMode={colorMode}
+            hasLocalPrivateKey={Boolean(myPrivateKey)}
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            onThemeChange={handleChangeChatTheme}
+            onToggleColorMode={toggleColorMode}
+            onOpenMediaPermissions={() =>
+              setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
+            }
+            onKeysUpdated={(pk) => {
+              setMyPrivateKey(pk);
+              if (firebaseUser) {
+                void loadAllLocalIdentityKeys(firebaseUser.uid).then((keys) => {
+                  setSyncedIdentityRing(keys);
+                  if (keys[0]) setMyPublicKeyX(keys[0].x);
+                });
+              }
+            }}
+            onSignOut={() => {
+              setSettingsOpen(false);
+              void handleSignOut();
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Profile QR Code Share & Connect Modal */}
+      {qrOpen && (
+        <Suspense fallback={null}>
+          <ProfileQrModal
+            open={qrOpen}
+            onOpenChange={setQrOpen}
+            currentUser={currentUser}
+            allUsers={mergedProfiles}
+            onConnectUser={handleStartChatFromDirectory}
+          />
+        </Suspense>
+      )}
 
       {/* Global Directory & Community Search Modal */}
       {globalSearchOpen && (
@@ -2118,7 +2521,7 @@ export default function App() {
             onOpenGroup={(grp) => {
               setSelectedPeerId('');
               setSelectedGroupId(grp.id);
-              setSidebarTab('chats');
+              setActiveSection('chats');
             }}
           />
         </Suspense>
@@ -2135,7 +2538,7 @@ export default function App() {
             onCreated={(grp) => {
               setSelectedPeerId('');
               setSelectedGroupId(grp.id);
-              setSidebarTab('chats');
+              setActiveSection('chats');
             }}
           />
         </Suspense>

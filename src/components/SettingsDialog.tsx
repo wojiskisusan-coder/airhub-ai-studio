@@ -8,12 +8,14 @@ import {
   Download,
   KeyRound,
   LogOut,
+  Moon,
   Palette,
   Plus,
   RefreshCw,
   Settings,
   ShieldCheck,
   Sparkles,
+  Sun,
   Upload,
   User as UserIcon,
   X,
@@ -59,11 +61,13 @@ interface SettingsDialogProps {
   me: UserPublicProfile;
   privateSettings: UserPrivateAccount;
   activeTheme: AirHubThemeId;
+  colorMode?: 'light' | 'dark';
   hasLocalPrivateKey: boolean;
   trigger?: React.ReactNode;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onThemeChange: (theme: AirHubThemeId) => void;
+  onToggleColorMode?: () => void;
   onOpenMediaPermissions: () => void;
   onKeysUpdated: (privateKey: CryptoKey) => void;
   onSignOut: () => void;
@@ -73,11 +77,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   me,
   privateSettings,
   activeTheme,
+  colorMode = 'light',
   hasLocalPrivateKey,
   trigger,
   open: controlledOpen,
   onOpenChange,
   onThemeChange,
+  onToggleColorMode,
   onOpenMediaPermissions,
   onKeysUpdated,
   onSignOut,
@@ -533,10 +539,31 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             </Button>
           </section>
 
-          {/* Chat Theme Section */}
-          <section className="rounded-2xl liquid-glass-card p-4 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <Palette className="w-4 h-4 text-primary" /> Chat theme
+          {/* Appearance & Chat Wallpaper Section */}
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Palette className="w-4 h-4 text-primary" /> Appearance &amp; Wallpaper
+              </div>
+              {onToggleColorMode && (
+                <button
+                  type="button"
+                  onClick={onToggleColorMode}
+                  className="h-9 px-3 rounded-full border border-border bg-card hover:bg-secondary text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {colorMode === 'dark' ? (
+                    <>
+                      <Moon className="w-3.5 h-3.5 text-primary" />
+                      <span>Dark Mode</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sun className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Light Mode</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-2">
               {AIRHUB_THEMES.map((t) => (

@@ -3,7 +3,6 @@ import { User } from 'firebase/auth';
 import {
   Briefcase,
   Building2,
-  Crown,
   Loader2,
   Lock,
   LogOut,
@@ -28,6 +27,7 @@ import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { PWAInstallButton } from './PWAInstallButton';
+import { VerifiedSealSvg } from './VerifiedBadge';
 
 interface AuthScreenProps {
   firebaseUser: User | null;
@@ -252,8 +252,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <h1 className="text-lg font-bold tracking-tight flex items-center gap-1.5">
                 <span>Create Your Profile</span>
                 {isSuperAdmin && (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-500">
-                    <Crown className="w-3.5 h-3.5" /> Official Gold
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                    <VerifiedSealSvg tier="gold" className="w-4 h-4" /> Official Gold
                   </span>
                 )}
               </h1>

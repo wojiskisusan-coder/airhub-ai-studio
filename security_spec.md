@@ -6,6 +6,7 @@
 3. E2EE message privacy: Messages under `/conversations/{conversationId}/messages/{messageId}` are readable and writable only by the two participants recorded on the parent `/conversations/{conversationId}` document (`get()` Master Gate). Typing indicator fields (`typingAUntil`, `typingBUntil`) can only be updated by their respective participant (`participantA` / `participantB`).
 4. Call session isolation: Call signaling documents under `/calls/{callId}` and WebRTC signals under `/calls/{callId}/signals/{signalId}` can only be read by active call participants (`callerId`, `calleeId`, or `participantIds`), terminal `'ended'` status blocks new signals and cannot be reverted, and signals enforce `senderId == request.auth.uid` and immutability.
 5. Strict schema & immutability: All IDs validate `^[a-zA-Z0-9_\-]+$` and `<= 128` chars, timestamps validate `== request.time`, and `hasOnly()` blocks ghost/shadow fields.
+6. Ephemeral 24h statuses: Documents under `/statuses/{statusId}` enforce `isPublic == true`, `authorId == request.auth.uid` on create, `createdAt == request.time`, immutability (`update: if false`), and delete restricted to the author or super-admin.
 
 ## Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. Unauthenticated read of `/users/uidA` -> DENIED.

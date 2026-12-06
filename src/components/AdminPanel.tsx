@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Award,
-  BadgeCheck,
   Check,
-  Crown,
   Loader2,
   Search,
   Shield,
@@ -20,7 +17,7 @@ import {
 } from '../types/chat';
 import { formatAppError } from '../lib/firebase';
 import { grantUserVerifiedBadge, isSuperAdminEmail } from '../lib/realtimeClient';
-import { VerifiedBadge } from './VerifiedBadge';
+import { VerifiedBadge, VerifiedSealSvg } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
@@ -166,8 +163,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <DialogHeader className="px-5 py-4 border-b border-border/60 shrink-0">
           <DialogTitle className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2.5">
-              <span className="w-8 h-8 rounded-xl badge-shimmer-gold shimmer-sweep grid place-items-center text-amber-950">
-                <Crown className="w-4 h-4" />
+              <span className="w-9 h-9 rounded-2xl bg-amber-500/15 border border-amber-500/30 grid place-items-center">
+                <VerifiedSealSvg tier="gold" className="w-5 h-5" />
               </span>
               <span>
                 <span className="block text-base font-bold">Super Admin Console</span>
@@ -182,27 +179,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <div className="flex-1 overflow-y-auto scrollbar-thin p-5 space-y-4">
           {/* Directory Metrics Strip (text-only crisp numbers, no boxed pills) */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="rounded-xl liquid-glass-card p-3">
+            <div className="rounded-xl bg-secondary/60 border border-border p-3">
               <div className="text-[11px] text-muted-foreground flex items-center gap-1">
                 <Users className="w-3.5 h-3.5 text-primary" /> Accounts
               </div>
               <div className="text-xl font-bold tabular-nums mt-0.5">{stats.total}</div>
             </div>
-            <div className="rounded-xl liquid-glass-card p-3">
-              <div className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <Crown className="w-3.5 h-3.5 text-amber-500" /> Gold
+            <div className="rounded-xl bg-secondary/60 border border-border p-3">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <VerifiedSealSvg tier="gold" className="w-3.5 h-3.5" /> Gold
               </div>
               <div className="text-xl font-bold tabular-nums mt-0.5">{stats.gold}</div>
             </div>
-            <div className="rounded-xl liquid-glass-card p-3">
-              <div className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <Award className="w-3.5 h-3.5 text-slate-400" /> Silver
+            <div className="rounded-xl bg-secondary/60 border border-border p-3">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <VerifiedSealSvg tier="silver" className="w-3.5 h-3.5" /> Silver
               </div>
               <div className="text-xl font-bold tabular-nums mt-0.5">{stats.silver}</div>
             </div>
-            <div className="rounded-xl liquid-glass-card p-3">
-              <div className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <BadgeCheck className="w-3.5 h-3.5 text-blue-500" /> Blue · Hybrid
+            <div className="rounded-xl bg-secondary/60 border border-border p-3">
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <VerifiedSealSvg tier="blue" className="w-3.5 h-3.5" /> Blue · Hybrid
               </div>
               <div className="text-xl font-bold tabular-nums mt-0.5">
                 {stats.blue} <span className="text-xs font-normal text-muted-foreground">/ {stats.hybrid}</span>
@@ -369,42 +366,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleQuickAssign(user, 'gold')}
-                      className={`h-9 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                         user.verifiedBadge === 'gold'
-                          ? 'badge-shimmer-gold text-amber-950'
-                          : 'bg-secondary/70 hover:bg-amber-500/20 text-foreground'
+                          ? 'bg-amber-500/20 border border-amber-500/50 text-amber-700 dark:text-amber-300'
+                          : 'bg-secondary/70 hover:bg-amber-500/15 text-foreground'
                       }`}
                       title="Grant Official Gold Badge"
                     >
-                      <Crown className="w-3.5 h-3.5" />
+                      <VerifiedSealSvg tier="gold" className="w-3.5 h-3.5" />
                       <span>Gold</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleQuickAssign(user, 'silver')}
-                      className={`h-9 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                         user.verifiedBadge === 'silver'
-                          ? 'badge-shimmer-silver text-slate-900'
-                          : 'bg-secondary/70 hover:bg-slate-400/25 text-foreground'
+                          ? 'bg-slate-400/25 border border-slate-400/60 text-foreground'
+                          : 'bg-secondary/70 hover:bg-slate-400/20 text-foreground'
                       }`}
                       title="Grant Pro Silver Badge"
                     >
-                      <Award className="w-3.5 h-3.5" />
+                      <VerifiedSealSvg tier="silver" className="w-3.5 h-3.5" />
                       <span>Silver</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleQuickAssign(user, 'blue')}
-                      className={`h-9 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                         user.verifiedBadge === 'blue'
-                          ? 'badge-shimmer-blue text-white'
-                          : 'bg-secondary/70 hover:bg-blue-500/20 text-foreground'
+                          ? 'bg-sky-500/20 border border-sky-500/50 text-sky-700 dark:text-sky-300'
+                          : 'bg-secondary/70 hover:bg-sky-500/15 text-foreground'
                       }`}
                       title="Grant Trusted Blue Badge"
                     >
-                      <BadgeCheck className="w-3.5 h-3.5" />
+                      <VerifiedSealSvg tier="blue" className="w-3.5 h-3.5" />
                       <span>Blue</span>
                     </button>
                     <Button

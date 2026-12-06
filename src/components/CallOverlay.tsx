@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Lock,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
   MonitorUp,
+  MoreHorizontal,
   Phone,
   PhoneOff,
   Settings2,
@@ -15,6 +17,7 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -58,6 +61,12 @@ interface RemoteVideoTileProps {
   compact: boolean;
 }
 
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 const RemoteVideoTile: React.FC<RemoteVideoTileProps> = ({
   peer,
   profile,
@@ -92,7 +101,7 @@ const RemoteVideoTile: React.FC<RemoteVideoTileProps> = ({
   const displayName = profile?.displayName || fallbackName;
 
   return (
-    <div className="relative w-full h-full min-h-[190px] rounded-2xl overflow-hidden bg-black/55 border border-white/15">
+    <div className="relative w-full h-full min-h-[160px] rounded-3xl overflow-hidden bg-[#111B21]/90 border border-white/10">
       <video
         ref={videoRef}
         autoPlay
@@ -111,24 +120,29 @@ const RemoteVideoTile: React.FC<RemoteVideoTileProps> = ({
           <div className="text-center">
             <Avatar
               className={`${
-                compact ? 'w-20 h-20' : 'w-32 h-32'
-              } ring-4 ring-white/30 shadow-2xl mx-auto`}
+                compact ? 'w-20 h-20' : 'w-36 h-36 sm:w-40 sm:h-40'
+              } ring-2 ring-white/20 shadow-2xl mx-auto`}
             >
               {profile?.avatarUrl && (
                 <AvatarImage src={profile.avatarUrl} alt={displayName} />
               )}
               <AvatarFallback
                 className={`${
-                  compact ? 'text-2xl' : 'text-4xl'
-                } bg-white/20 backdrop-blur text-white font-bold`}
+                  compact ? 'text-2xl' : 'text-5xl'
+                } text-white font-bold`}
+                style={{ backgroundColor: profile?.accentColor || '#1DAB61' }}
               >
                 {displayName.charAt(0).toUpperCase()}
               </AvatarFallback>
             </Avatar>
-            <p className="mt-3 text-sm sm:text-base font-semibold truncate">{displayName}</p>
-            <p className="text-[11px] text-white/75 capitalize">
-              {peer.connectionState === 'connected' ? 'Audio active' : peer.connectionState}
-            </p>
+            {compact && (
+              <>
+                <p className="mt-2.5 text-sm font-semibold truncate">{displayName}</p>
+                <p className="text-[11px] text-white/65 capitalize">
+                  {peer.connectionState === 'connected' ? 'Audio active' : peer.connectionState}
+                </p>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -150,21 +164,21 @@ const RemoteVideoTile: React.FC<RemoteVideoTileProps> = ({
         </button>
       )}
 
-      {/* Peer Corner Info */}
-      <div className="absolute bottom-2.5 left-2.5 z-10 flex items-center gap-1.5 rounded-full bg-black/55 backdrop-blur-md px-2.5 py-1 text-[11px] text-white max-w-[85%]">
-        <span className="font-medium truncate">{displayName}</span>
-        {profile?.verifiedBadge && (
-          <VerifiedBadge tier={profile.verifiedBadge} size="xs" />
-        )}
-        {peer.screenSharing && (
-          <span className="text-[10px] text-emerald-300 font-semibold shrink-0">
-            · Presenting
-          </span>
-        )}
-        {peer.micMuted && (
-          <MicOff className="w-3 h-3 text-rose-400 shrink-0" />
-        )}
-      </div>
+      {/* Peer Corner Badge (only when compact or video is active so 1:1 voice stays ultra-clean) */}
+      {(compact || hasLiveVideo) && (
+        <div className="absolute bottom-3 left-3 z-10 flex items-center gap-1.5 rounded-full bg-black/60 backdrop-blur-md px-3 py-1 text-xs text-white max-w-[85%]">
+          <span className="font-medium truncate">{displayName}</span>
+          {profile?.verifiedBadge && (
+            <VerifiedBadge tier={profile.verifiedBadge} size="xs" />
+          )}
+          {peer.screenSharing && (
+            <span className="text-[10px] text-emerald-300 font-semibold shrink-0">
+              · Presenting
+            </span>
+          )}
+          {peer.micMuted && <MicOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
+        </div>
+      )}
     </div>
   );
 };
@@ -205,6 +219,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [minimized, setMinimized] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
   const [relayOnly, setRelayOnly] = useState<boolean>(call.relayOnly);
   const [micMuted, setMicMuted] = useState(false);
   const [camMuted, setCamMuted] = useState(call.mode === 'audio');
@@ -214,6 +229,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [remotePeers, setRemotePeers] = useState<RemotePeerMedia[]>([]);
   const [deviceWarning, setDeviceWarning] = useState<string | null>(null);
   const [invitingUid, setInvitingUid] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [devices, setDevices] = useState<MediaDeviceChoices>({
     cameras: [],
     microphones: [],
@@ -247,6 +263,18 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   useEffect(() => {
     transportRef.current?.updateParticipants(participantIds);
   }, [participantIds]);
+
+  // Call duration timer once active
+  useEffect(() => {
+    if (call.status !== 'active') {
+      setElapsedSec(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [call.status, call.id]);
 
   useEffect(() => {
     if (isIncomingRinging) return;
@@ -328,7 +356,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     el.play().catch(() => {});
   }, [localStream, minimized, isIncomingRinging, camMuted, screenSharing]);
 
-  // Keep remote streams playing in hidden nodes while minimized
   useEffect(() => {
     if (!minimized) return;
     for (const p of remotePeers) {
@@ -429,7 +456,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const handleScreenShare = async () => {
     if (!transportRef.current) return;
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      toast.error('Screen sharing is not supported in this browser.');
+      toast.error('Screen sharing is not supported on this browser');
       return;
     }
 
@@ -485,49 +512,76 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       ? `Group Call · ${participantIds.length}`
       : remoteUser.displayName);
 
-  // Incoming Call Screen
+  // Incoming Call Screen (Mobile + Desktop Responsive with Dark Doodle Backdrop)
   if (isIncomingRinging) {
     return (
-      <div className="fixed inset-0 z-50 animated-gradient grid place-items-center text-primary-foreground p-6">
+      <div
+        className="fixed inset-0 z-50 h-[100dvh] w-full call-doodle-bg flex flex-col justify-between items-center text-white p-6 pt-safe pb-safe overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div className="text-center pt-6 space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-xs text-white/75">
+            <Lock className="w-3.5 h-3.5" />
+            <span>End-to-end encrypted</span>
+          </div>
+          <p className="text-xs text-white/60 uppercase tracking-wider font-semibold">
+            Incoming {call.isGroupCall ? 'group ' : ''}
+            {call.mode === 'video' ? 'video call' : 'voice call'}
+          </p>
+        </div>
+
         <div className="text-center max-w-sm">
           <div className="relative inline-block">
-            <Avatar className="w-36 h-36 ring-4 ring-white/40 shadow-2xl">
+            <Avatar className="w-36 h-36 sm:w-44 sm:h-44 ring-4 ring-white/20 shadow-2xl">
               {remoteUser.avatarUrl && (
                 <AvatarImage src={remoteUser.avatarUrl} alt={callTitle} />
               )}
-              <AvatarFallback className="text-5xl bg-white/20 backdrop-blur text-primary-foreground">
+              <AvatarFallback
+                className="text-5xl text-white font-bold"
+                style={{ backgroundColor: remoteUser.accentColor || '#1DAB61' }}
+              >
                 {callTitle.charAt(0).toUpperCase()}
               </AvatarFallback>
             </Avatar>
             <span className="absolute inset-0 rounded-full pulse-ring" />
           </div>
           <div className="flex items-center justify-center gap-2 mt-6">
-            <h2 className="text-3xl font-bold truncate">{callTitle}</h2>
+            <h2 className="text-2xl sm:text-3xl font-bold truncate">{callTitle}</h2>
             {!call.isGroupCall && (
               <VerifiedBadge tier={remoteUser.verifiedBadge} size="md" />
             )}
           </div>
-          <p className="opacity-90 mt-1">
-            Incoming {call.isGroupCall ? 'group ' : ''}
-            {call.mode === 'video' ? 'video' : 'voice'} call…
-          </p>
-          <div className="flex gap-8 mt-10 justify-center">
+          <p className="text-sm text-white/70 mt-1">Ringing…</p>
+        </div>
+
+        <div className="flex items-center gap-12 pb-8">
+          <div className="flex flex-col items-center gap-2">
             <Button
               size="icon"
               onClick={() => onHangup(call)}
-              className="w-16 h-16 rounded-full bg-destructive hover:bg-destructive/90 shadow-xl text-white"
+              className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 shadow-xl text-white"
               title="Decline"
             >
-              <PhoneOff />
+              <PhoneOff className="w-6 h-6" />
             </Button>
+            <span className="text-xs font-medium text-white/80">Decline</span>
+          </div>
+
+          <div className="flex flex-col items-center gap-2">
             <Button
               size="icon"
               onClick={() => onAccept(call.id)}
-              className="w-16 h-16 rounded-full bg-success hover:opacity-90 shadow-xl text-white"
+              className="w-16 h-16 rounded-full bg-[#1DAB61] hover:bg-[#199954] shadow-xl text-white"
               title="Accept"
             >
-              <Phone />
+              {call.mode === 'video' ? (
+                <Video className="w-6 h-6" />
+              ) : (
+                <Phone className="w-6 h-6" />
+              )}
             </Button>
+            <span className="text-xs font-medium text-white/80">Accept</span>
           </div>
         </div>
       </div>
@@ -543,10 +597,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const hasLocalVideo =
     localStream?.getVideoTracks().some((t) => t.readyState === 'live') ?? false;
 
-  const statusText =
-    isOutgoingRinging && connectedRemotePeers.length === 0
-      ? `Calling ${callTitle}…`
-      : stats.statusLabel;
+  const isCallConnected = call.status === 'active' && connectedRemotePeers.length > 0;
+  const statusSubtitle = isOutgoingRinging && connectedRemotePeers.length === 0
+    ? 'Ringing…'
+    : isCallConnected
+    ? formatDuration(elapsedSec)
+    : stats.statusLabel;
 
   // Minimized Persistent Bar
   if (minimized) {
@@ -564,45 +620,50 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             className="fixed -left-[9999px] h-px w-px opacity-0 pointer-events-none"
           />
         ))}
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-2xl border border-white/15 bg-card/95 backdrop-blur-xl px-4 py-3 text-foreground shadow-2xl">
-          <Avatar className="w-9 h-9 ring-2 ring-primary/30">
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-full border border-white/15 bg-[#1F2C34]/95 backdrop-blur-xl px-3.5 py-2.5 text-white shadow-2xl">
+          <Avatar className="w-9 h-9 ring-2 ring-[#1DAB61]">
             {remoteUser.avatarUrl && (
               <AvatarImage src={remoteUser.avatarUrl} alt={callTitle} />
             )}
-            <AvatarFallback className="gradient-brand text-primary-foreground font-semibold text-xs">
+            <AvatarFallback
+              className="text-white font-semibold text-xs"
+              style={{ backgroundColor: remoteUser.accentColor || '#1DAB61' }}
+            >
               {callTitle.charAt(0).toUpperCase()}
             </AvatarFallback>
           </Avatar>
-          <div className="min-w-0 pr-2">
+          <div className="min-w-0 pr-1 max-w-[140px]">
             <p className="text-xs font-semibold truncate">{callTitle}</p>
-            <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {statusText}
-              {stats.rttMs !== null ? ` · ${stats.rttMs} ms` : ''}
+            <p className="font-mono text-[11px] tabular-nums text-white/75 truncate">
+              {statusSubtitle}
             </p>
           </div>
-          <Button
-            size="icon"
-            variant="secondary"
-            className="w-10 h-10 rounded-full"
+          <button
+            type="button"
             onClick={handleToggleMic}
+            className={`w-9 h-9 rounded-full grid place-items-center cursor-pointer ${
+              micMuted ? 'bg-white text-[#111B21]' : 'bg-white/15 text-white'
+            }`}
+            title={micMuted ? 'Unmute' : 'Mute'}
           >
-            {micMuted ? <MicOff className="w-4 h-4 text-destructive" /> : <Mic className="w-4 h-4" />}
-          </Button>
-          <Button
-            size="icon"
-            variant="secondary"
-            className="w-10 h-10 rounded-full"
+            {micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
             onClick={() => setMinimized(false)}
+            className="w-9 h-9 rounded-full bg-white/15 text-white grid place-items-center cursor-pointer"
+            title="Expand call"
           >
             <Maximize2 className="w-4 h-4" />
-          </Button>
-          <Button
-            size="icon"
-            className="w-10 h-10 rounded-full bg-destructive hover:bg-destructive/90 text-white"
+          </button>
+          <button
+            type="button"
             onClick={() => onHangup(call)}
+            className="w-9 h-9 rounded-full bg-red-500 hover:bg-red-600 text-white grid place-items-center cursor-pointer"
+            title="End call"
           >
             <PhoneOff className="w-4 h-4" />
-          </Button>
+          </button>
         </div>
       </>
     );
@@ -612,109 +673,62 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     displayPeers.length <= 1
       ? 'grid-cols-1'
       : displayPeers.length === 2
-      ? 'grid-cols-1 sm:grid-cols-2'
+      ? 'grid-cols-1 md:grid-cols-2'
       : displayPeers.length <= 4
       ? 'grid-cols-2'
       : 'grid-cols-2 lg:grid-cols-3';
 
-  return (
-    <div
-      className="fixed inset-0 z-50 animated-gradient flex flex-col"
-      role="dialog"
-      aria-modal="true"
-    >
-      {/* Top Status + Controls Bar */}
-      <div className="absolute top-3 left-3 right-3 sm:right-auto z-20 flex items-center gap-2 pt-safe">
-        <div className="rounded-full bg-black/50 backdrop-blur-md px-3.5 py-2 text-xs text-white flex items-center gap-2 max-w-[65vw]">
-          <span className="font-semibold truncate">{callTitle}</span>
-          <span className="opacity-70">·</span>
-          <span className="font-mono text-[11px] opacity-90 truncate">
-            {statusText}
-            {stats.rttMs !== null ? ` · ${stats.rttMs} ms` : ''}
-          </span>
-        </div>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/70 border-0 shrink-0"
-          onClick={() => {
-            setInviteOpen((v) => !v);
-            setSettingsOpen(false);
-          }}
-          title="Add participant to call"
-        >
-          <UserPlus className="w-4 h-4" />
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/70 border-0 shrink-0"
-          onClick={() => {
-            setSettingsOpen((v) => !v);
-            setInviteOpen(false);
-          }}
-          title="Call device & relay settings"
-        >
-          <Settings2 className="w-4 h-4" />
-        </Button>
-        <Button
-          size="icon"
-          variant="secondary"
-          className="w-10 h-10 rounded-full bg-black/50 text-white hover:bg-black/70 border-0 shrink-0"
-          onClick={() => setMinimized(true)}
-          title="Minimize call"
-        >
-          <Minimize2 className="w-4 h-4" />
-        </Button>
-      </div>
+  const activeSideDrawer = inviteOpen || settingsOpen;
 
-      {/* Device warning */}
-      {deviceWarning && (
-        <div className="absolute top-16 left-3 right-3 sm:right-auto z-20 flex items-center gap-2 rounded-xl bg-black/75 backdrop-blur px-3.5 py-2 text-xs text-amber-200 max-w-md">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>{deviceWarning}</span>
-        </div>
-      )}
-
-      {/* Mid-Call Invite Popover */}
+  const sideDrawerContent = (
+    <div className="space-y-4 text-foreground">
       {inviteOpen && (
-        <div className="absolute top-16 left-3 z-30 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-white/15 bg-card/95 backdrop-blur-xl p-4 text-foreground shadow-2xl space-y-3">
+        <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-primary" />
+            <span className="text-sm font-bold flex items-center gap-2">
+              <Users className="w-4 h-4 text-primary" />
               Add People ({participantIds.length}/12)
             </span>
             <button
               type="button"
               onClick={() => setInviteOpen(false)}
-              className="text-muted-foreground hover:text-foreground cursor-pointer"
+              className="w-8 h-8 rounded-full hover:bg-secondary grid place-items-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
           {invitableContacts.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground py-4 text-center">
               All available contacts are already in this call.
             </p>
           ) : (
-            <div className="max-h-56 overflow-y-auto scrollbar-thin space-y-1.5">
+            <div className="max-h-64 overflow-y-auto scrollbar-thin space-y-1.5">
               {invitableContacts.map((person) => (
                 <button
                   key={person.uid}
                   type="button"
                   disabled={invitingUid === person.uid}
                   onClick={() => void handleInvitePerson(person)}
-                  className="w-full min-h-[44px] rounded-xl px-2.5 py-2 bg-secondary/50 hover:bg-secondary flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
+                  className="w-full min-h-[48px] rounded-2xl px-3 py-2 bg-secondary/60 hover:bg-secondary flex items-center justify-between gap-2 text-left text-xs cursor-pointer"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Avatar className="w-7 h-7 shrink-0">
-                      {person.avatarUrl && <AvatarImage src={person.avatarUrl} alt={person.displayName} />}
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar className="w-8 h-8 shrink-0">
+                      {person.avatarUrl && (
+                        <AvatarImage src={person.avatarUrl} alt={person.displayName} />
+                      )}
                       <AvatarFallback>{person.displayName.charAt(0)}</AvatarFallback>
                     </Avatar>
-                    <span className="font-medium truncate">{person.displayName}</span>
-                    <VerifiedBadge tier={person.verifiedBadge} size="xs" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1">
+                        <span className="font-semibold truncate">{person.displayName}</span>
+                        <VerifiedBadge tier={person.verifiedBadge} size="xs" />
+                      </div>
+                      <span className="text-[11px] text-muted-foreground truncate block">
+                        {person.handle}
+                      </span>
+                    </div>
                   </div>
-                  <Check className="w-3.5 h-3.5 text-primary opacity-60 shrink-0" />
+                  <Check className="w-4 h-4 text-primary shrink-0" />
                 </button>
               ))}
             </div>
@@ -722,26 +736,33 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         </div>
       )}
 
-      {/* Expandable Device & Relay Settings Panel */}
       {settingsOpen && (
-        <div className="absolute top-16 left-3 z-30 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-white/15 bg-card/95 backdrop-blur-xl p-4 text-foreground shadow-2xl space-y-3">
+        <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold">Devices &amp; Routing</span>
+            <span className="text-sm font-bold flex items-center gap-2">
+              <Settings2 className="w-4 h-4 text-primary" />
+              Audio, Camera &amp; Relay
+            </span>
             <button
               type="button"
               onClick={() => setSettingsOpen(false)}
-              className="text-muted-foreground hover:text-foreground cursor-pointer"
+              className="w-8 h-8 rounded-full hover:bg-secondary grid place-items-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="space-y-2">
+
+          <div className="space-y-2.5">
             <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">Microphone</label>
+              <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                Microphone
+              </label>
               <select
                 value={devices.selectedAudioId}
-                onChange={(e) => void handleSwitchDevice(e.target.value, devices.selectedVideoId)}
-                className="w-full h-10 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                onChange={(e) =>
+                  void handleSwitchDevice(e.target.value, devices.selectedVideoId)
+                }
+                className="w-full h-10 rounded-xl border border-border bg-background px-3 text-xs"
               >
                 {devices.microphones.map((m, idx) => (
                   <option key={m.deviceId || idx} value={m.deviceId}>
@@ -750,12 +771,17 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 ))}
               </select>
             </div>
+
             <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">Camera</label>
+              <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                Camera
+              </label>
               <select
                 value={devices.selectedVideoId}
-                onChange={(e) => void handleSwitchDevice(devices.selectedAudioId, e.target.value)}
-                className="w-full h-10 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                onChange={(e) =>
+                  void handleSwitchDevice(devices.selectedAudioId, e.target.value)
+                }
+                className="w-full h-10 rounded-xl border border-border bg-background px-3 text-xs"
               >
                 {devices.cameras.map((c, idx) => (
                   <option key={c.deviceId || idx} value={c.deviceId}>
@@ -764,138 +790,412 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 ))}
               </select>
             </div>
+
             <button
               type="button"
               onClick={() => void handleToggleRelay()}
-              className="flex w-full min-h-[42px] items-center justify-between rounded-md border border-border bg-secondary/50 px-3 py-2 text-xs font-medium cursor-pointer"
+              className="flex w-full min-h-[42px] items-center justify-between rounded-xl border border-border bg-secondary/50 px-3 py-2 text-xs font-medium cursor-pointer"
             >
               <span>Restricted Network Relay</span>
-              <span className="font-mono text-[10px] uppercase text-primary">
+              <span className="font-mono text-[10px] uppercase text-primary font-bold">
                 {relayOnly ? 'On' : 'Auto'}
               </span>
             </button>
+
+            <div className="rounded-xl bg-secondary/40 px-3 py-2.5 text-[11px] font-mono text-muted-foreground flex items-center justify-between tabular-nums">
+              <span>{stats.statusLabel}</span>
+              {stats.rttMs !== null && <span>{stats.rttMs} ms</span>}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 h-[100dvh] w-full call-doodle-bg flex flex-col text-white overflow-hidden"
+      role="dialog"
+      aria-modal="true"
+    >
+      {/* Top Safe-Area Header (Matches Mobile Screenshot + Desktop Widescreen Bar) */}
+      <header className="shrink-0 pt-safe px-3 sm:px-6 py-3 flex items-center justify-between gap-2 z-20">
+        <button
+          type="button"
+          onClick={() => setMinimized(true)}
+          className="w-11 h-11 rounded-full bg-white/12 hover:bg-white/22 backdrop-blur-md grid place-items-center text-white cursor-pointer shrink-0 transition-colors"
+          title="Minimize call"
+          aria-label="Minimize call"
+        >
+          <Minimize2 className="w-5 h-5" />
+        </button>
+
+        <div className="min-w-0 flex-1 text-center px-2">
+          <div className="flex items-center justify-center gap-1.5">
+            <h2 className="text-base sm:text-lg font-bold truncate">{callTitle}</h2>
+            {!call.isGroupCall && (
+              <VerifiedBadge tier={remoteUser.verifiedBadge} size="xs" />
+            )}
+          </div>
+          <div className="flex items-center justify-center gap-1.5 text-xs text-white/75 tabular-nums mt-0.5">
+            <Lock className="w-3 h-3 shrink-0" />
+            <span className="truncate">
+              {isCallConnected
+                ? `${statusSubtitle} · End-to-end encrypted`
+                : `End-to-end encrypted · ${statusSubtitle}`}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen((v) => !v);
+              setInviteOpen(false);
+            }}
+            className={`hidden md:grid w-11 h-11 rounded-full backdrop-blur-md place-items-center cursor-pointer transition-colors ${
+              settingsOpen
+                ? 'bg-white text-[#111B21]'
+                : 'bg-white/12 hover:bg-white/22 text-white'
+            }`}
+            title="Call devices & network"
+          >
+            <Settings2 className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setInviteOpen((v) => !v);
+              setSettingsOpen(false);
+            }}
+            className={`w-11 h-11 rounded-full backdrop-blur-md grid place-items-center cursor-pointer transition-colors ${
+              inviteOpen
+                ? 'bg-white text-[#111B21]'
+                : 'bg-white/12 hover:bg-white/22 text-white'
+            }`}
+            title="Add participant"
+            aria-label="Add participant"
+          >
+            <UserPlus className="w-5 h-5" />
+          </button>
+        </div>
+      </header>
+
+      {/* Device warning banner */}
+      {deviceWarning && (
+        <div className="shrink-0 mx-auto max-w-md px-3 mb-1 z-20">
+          <div className="flex items-center gap-2 rounded-full bg-black/75 border border-amber-400/30 px-3.5 py-1.5 text-xs text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="truncate">{deviceWarning}</span>
           </div>
         </div>
       )}
 
-      {/* Multi-Participant Viewport */}
-      <div className="flex-1 relative min-h-0 p-3 pt-16 pb-2 overflow-hidden">
-        {displayPeers.length === 0 ? (
-          <div className="h-full w-full grid place-items-center text-primary-foreground">
-            <div className="text-center px-6">
+      {/* Center Stage (Responsive Mobile + Desktop Widescreen + Side Drawer on Desktop) */}
+      <div className="flex-1 min-h-0 flex gap-4 px-3 sm:px-6 py-2 overflow-hidden relative">
+        <div className="flex-1 min-h-0 relative flex items-center justify-center overflow-hidden">
+          {displayPeers.length === 0 ? (
+            <div className="w-full h-full flex flex-col items-center justify-center text-center px-4">
               <div className="relative inline-block">
-                <Avatar className="w-36 h-36 ring-4 ring-white/40 shadow-2xl">
+                <Avatar className="w-40 h-40 sm:w-44 sm:h-44 ring-4 ring-white/15 shadow-2xl">
                   {remoteUser.avatarUrl && (
                     <AvatarImage src={remoteUser.avatarUrl} alt={callTitle} />
                   )}
-                  <AvatarFallback className="text-5xl bg-white/20 backdrop-blur text-primary-foreground">
+                  <AvatarFallback
+                    className="text-5xl text-white font-bold"
+                    style={{ backgroundColor: remoteUser.accentColor || '#1DAB61' }}
+                  >
                     {callTitle.charAt(0).toUpperCase()}
                   </AvatarFallback>
                 </Avatar>
-                <span className="absolute inset-0 rounded-full pulse-ring" />
+                {isOutgoingRinging && <span className="absolute inset-0 rounded-full pulse-ring" />}
               </div>
-              <h2 className="text-3xl font-bold mt-6">{callTitle}</h2>
-              <p className="opacity-85 mt-1">{statusText}</p>
+              <p className="mt-5 text-sm font-medium text-white/75 tabular-nums">
+                {statusSubtitle}
+              </p>
             </div>
-          </div>
-        ) : (
-          <div className={`grid gap-2.5 h-full w-full ${gridClass}`}>
-            {displayPeers.map((peer) => {
-              const profile = allUsers.find((u) => u.uid === peer.uid);
-              return (
-                <RemoteVideoTile
-                  key={peer.uid}
-                  peer={peer}
-                  profile={profile}
-                  fallbackName={
-                    peer.uid === remoteUser.uid ? remoteUser.displayName : `Participant`
-                  }
-                  compact={displayPeers.length > 1}
-                />
-              );
-            })}
-          </div>
-        )}
+          ) : (
+            <div className={`grid gap-3 h-full w-full ${gridClass}`}>
+              {displayPeers.map((peer) => {
+                const profile = allUsers.find((u) => u.uid === peer.uid);
+                return (
+                  <RemoteVideoTile
+                    key={peer.uid}
+                    peer={peer}
+                    profile={profile}
+                    fallbackName={
+                      peer.uid === remoteUser.uid ? remoteUser.displayName : 'Participant'
+                    }
+                    compact={displayPeers.length > 1}
+                  />
+                );
+              })}
+            </div>
+          )}
 
-        {/* Self Preview PIP */}
-        {(call.mode === 'video' || hasLocalVideo || screenSharing) && (
-          <div className="absolute top-16 right-4 z-20">
-            <video
-              ref={localVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`w-28 h-40 sm:w-32 sm:h-44 rounded-2xl border-2 border-white/40 shadow-2xl bg-black/60 ${
-                screenSharing
-                  ? 'object-contain'
-                  : facingMode === 'user'
-                  ? 'object-cover scale-x-[-1]'
-                  : 'object-cover'
-              } ${camMuted && !screenSharing ? 'opacity-25' : ''}`}
-            />
-            {screenSharing && (
-              <span className="absolute bottom-1.5 left-1.5 right-1.5 text-center rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                Sharing Screen
-              </span>
-            )}
-          </div>
+          {/* Self Preview PiP (strictly inside stage, never collides with header or dock) */}
+          {(call.mode === 'video' || hasLocalVideo || screenSharing) && (
+            <div className="absolute top-2 right-2 sm:top-3 sm:right-3 z-20">
+              <video
+                ref={localVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-24 h-36 sm:w-32 sm:h-44 rounded-2xl border-2 border-white/30 shadow-2xl bg-black/70 ${
+                  screenSharing
+                    ? 'object-contain'
+                    : facingMode === 'user'
+                    ? 'object-cover scale-x-[-1]'
+                    : 'object-cover'
+                } ${camMuted && !screenSharing ? 'opacity-30' : ''}`}
+              />
+              {screenSharing && (
+                <span className="absolute bottom-1.5 left-1.5 right-1.5 text-center rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                  Presenting
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Widescreen Side Drawer (Add People / Devices) */}
+        {activeSideDrawer && (
+          <aside className="hidden md:block w-80 shrink-0 rounded-3xl bg-card/95 backdrop-blur-xl border border-border p-4 shadow-2xl overflow-y-auto scrollbar-thin">
+            {sideDrawerContent}
+          </aside>
         )}
       </div>
 
-      {/* Bottom Floating Control Bar */}
-      <div className="px-4 py-4 pb-8 pb-safe flex flex-wrap justify-center gap-2.5 sm:gap-3 bg-black/40 backdrop-blur-2xl border-t border-white/10">
-        <Button
-          size="icon"
-          variant={micMuted ? 'default' : 'secondary'}
-          onClick={handleToggleMic}
-          className="w-12 h-12 sm:w-14 sm:h-14 rounded-full"
-          title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-        >
-          {micMuted ? <MicOff /> : <Mic />}
-        </Button>
+      {/* Mobile Drawer Sheet for Add People / More Devices */}
+      {activeSideDrawer && (
+        <div className="md:hidden fixed inset-x-3 bottom-44 z-30 rounded-3xl bg-card/95 backdrop-blur-xl border border-border p-4 shadow-2xl max-h-[50dvh] overflow-y-auto sheet-enter">
+          {sideDrawerContent}
+        </div>
+      )}
 
-        <Button
-          size="icon"
-          variant={camMuted && !screenSharing ? 'default' : 'secondary'}
-          onClick={() => void handleToggleCam()}
-          className="w-12 h-12 sm:w-14 sm:h-14 rounded-full"
-          title={camMuted ? 'Turn camera on' : 'Turn camera off'}
-        >
-          {camMuted && !screenSharing ? <VideoOff /> : <Video />}
-        </Button>
+      {/* Mobile Bottom 2x3 Control Dock (Exact WhatsApp Mobile Call Proportions) */}
+      <div className="md:hidden shrink-0 mx-3 mb-3 pb-safe">
+        <div className="rounded-[28px] bg-[#1F2C34]/95 backdrop-blur-xl border border-white/10 px-4 py-4 shadow-2xl">
+          <div className="grid grid-cols-3 gap-y-4 gap-x-2">
+            {/* 1. Flip Camera (when video active) OR Speaker toggle */}
+            {!camMuted && !screenSharing ? (
+              <button
+                type="button"
+                onClick={() => void handleSwitchCameraFacing()}
+                className="flex flex-col items-center gap-1.5 cursor-pointer"
+              >
+                <span className="w-13 h-13 rounded-full bg-white/12 text-white grid place-items-center">
+                  <SwitchCamera className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-medium text-white/85">Flip</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setSpeakerOn((v) => !v);
+                  toast.success(!speakerOn ? 'Speaker audio active' : 'Standard audio route');
+                }}
+                className="flex flex-col items-center gap-1.5 cursor-pointer"
+              >
+                <span
+                  className={`w-13 h-13 rounded-full grid place-items-center transition-colors ${
+                    speakerOn ? 'bg-white text-[#111B21]' : 'bg-white/12 text-white'
+                  }`}
+                >
+                  <Volume2 className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-medium text-white/85">Speaker</span>
+              </button>
+            )}
 
-        {!camMuted && !screenSharing && (
-          <Button
-            size="icon"
-            variant="secondary"
-            onClick={() => void handleSwitchCameraFacing()}
-            className="w-12 h-12 sm:w-14 sm:h-14 rounded-full"
-            title="Switch front / back camera"
+            {/* 2. Video Toggle */}
+            <button
+              type="button"
+              onClick={() => void handleToggleCam()}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <span
+                className={`w-13 h-13 rounded-full grid place-items-center transition-colors ${
+                  !camMuted || screenSharing
+                    ? 'bg-white text-[#111B21]'
+                    : 'bg-white/12 text-white/75'
+                }`}
+              >
+                {camMuted && !screenSharing ? (
+                  <VideoOff className="w-5 h-5" />
+                ) : (
+                  <Video className="w-5 h-5" />
+                )}
+              </span>
+              <span className="text-[11px] font-medium text-white/85">Video</span>
+            </button>
+
+            {/* 3. Mute Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <span
+                className={`w-13 h-13 rounded-full grid place-items-center transition-colors ${
+                  micMuted ? 'bg-white text-[#111B21]' : 'bg-white/12 text-white'
+                }`}
+              >
+                {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+              </span>
+              <span className="text-[11px] font-medium text-white/85">Mute</span>
+            </button>
+
+            {/* 4. More (Devices, Relay, Stats) */}
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen((v) => !v);
+                setInviteOpen(false);
+              }}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <span
+                className={`w-13 h-13 rounded-full grid place-items-center transition-colors ${
+                  settingsOpen ? 'bg-white text-[#111B21]' : 'bg-white/12 text-white'
+                }`}
+              >
+                <MoreHorizontal className="w-5 h-5" />
+              </span>
+              <span className="text-[11px] font-medium text-white/85">More</span>
+            </button>
+
+            {/* 5. Share Screen */}
+            <button
+              type="button"
+              onClick={() => void handleScreenShare()}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <span
+                className={`w-13 h-13 rounded-full grid place-items-center transition-colors ${
+                  screenSharing ? 'bg-[#1DAB61] text-white' : 'bg-white/12 text-white/75'
+                }`}
+              >
+                <MonitorUp className="w-5 h-5" />
+              </span>
+              <span className="text-[11px] font-medium text-white/85">Share</span>
+            </button>
+
+            {/* 6. End Call */}
+            <button
+              type="button"
+              onClick={() => onHangup(call)}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <span className="w-13 h-13 rounded-full bg-red-500 hover:bg-red-600 text-white grid place-items-center shadow-lg">
+                <PhoneOff className="w-5 h-5" />
+              </span>
+              <span className="text-[11px] font-medium text-white/85">End</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Desktop Widescreen Horizontal Control Dock */}
+      <div className="hidden md:flex shrink-0 justify-center pb-5 px-6">
+        <div className="rounded-full bg-[#1F2C34]/95 backdrop-blur-xl border border-white/10 px-5 py-3 shadow-2xl flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+            className={`w-12 h-12 rounded-full grid place-items-center cursor-pointer transition-colors ${
+              micMuted ? 'bg-white text-[#111B21]' : 'bg-white/12 hover:bg-white/20 text-white'
+            }`}
           >
-            <SwitchCamera />
-          </Button>
-        )}
+            {micMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+          </button>
 
-        <Button
-          size="icon"
-          variant={screenSharing ? 'default' : 'secondary'}
-          onClick={() => void handleScreenShare()}
-          className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full ${
-            screenSharing ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''
-          }`}
-          title={screenSharing ? 'Stop screen share' : 'Share screen'}
-        >
-          <MonitorUp />
-        </Button>
+          <button
+            type="button"
+            onClick={() => void handleToggleCam()}
+            title={camMuted ? 'Turn camera on' : 'Turn camera off'}
+            className={`w-12 h-12 rounded-full grid place-items-center cursor-pointer transition-colors ${
+              !camMuted || screenSharing
+                ? 'bg-white text-[#111B21]'
+                : 'bg-white/12 hover:bg-white/20 text-white'
+            }`}
+          >
+            {camMuted && !screenSharing ? (
+              <VideoOff className="w-5 h-5" />
+            ) : (
+              <Video className="w-5 h-5" />
+            )}
+          </button>
 
-        <Button
-          size="icon"
-          onClick={() => onHangup(call)}
-          className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-destructive hover:bg-destructive/90 text-white"
-          title="Leave / end call"
-        >
-          <PhoneOff />
-        </Button>
+          {!camMuted && !screenSharing && (
+            <button
+              type="button"
+              onClick={() => void handleSwitchCameraFacing()}
+              title="Switch camera"
+              className="w-12 h-12 rounded-full bg-white/12 hover:bg-white/20 text-white grid place-items-center cursor-pointer transition-colors"
+            >
+              <SwitchCamera className="w-5 h-5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleScreenShare()}
+            title={screenSharing ? 'Stop screen share' : 'Share screen'}
+            className={`w-12 h-12 rounded-full grid place-items-center cursor-pointer transition-colors ${
+              screenSharing
+                ? 'bg-[#1DAB61] text-white'
+                : 'bg-white/12 hover:bg-white/20 text-white'
+            }`}
+          >
+            <MonitorUp className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setInviteOpen((v) => !v);
+              setSettingsOpen(false);
+            }}
+            title="Add participant"
+            className={`w-12 h-12 rounded-full grid place-items-center cursor-pointer transition-colors ${
+              inviteOpen ? 'bg-white text-[#111B21]' : 'bg-white/12 hover:bg-white/20 text-white'
+            }`}
+          >
+            <UserPlus className="w-5 h-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen((v) => !v);
+              setInviteOpen(false);
+            }}
+            title="Devices & network"
+            className={`w-12 h-12 rounded-full grid place-items-center cursor-pointer transition-colors ${
+              settingsOpen
+                ? 'bg-white text-[#111B21]'
+                : 'bg-white/12 hover:bg-white/20 text-white'
+            }`}
+          >
+            <Settings2 className="w-5 h-5" />
+          </button>
+
+          <div className="w-px h-7 bg-white/15 mx-1" />
+
+          <button
+            type="button"
+            onClick={() => onHangup(call)}
+            title="End call"
+            className="h-12 px-5 rounded-full bg-red-500 hover:bg-red-600 text-white font-semibold text-sm flex items-center gap-2 cursor-pointer shadow-lg transition-colors"
+          >
+            <PhoneOff className="w-4 h-4" />
+            <span>End</span>
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -193,6 +193,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "callId", "senderId", "kind", "createdAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "Ephemeral 24-hour Status update shared by signed-in AirHub users in the Updates tab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 500 },
+        "authorBadge": { "type": "string", "enum": ["none", "gold", "silver", "blue"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "bgColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 },
+        "isPublic": { "type": "boolean" },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "text", "bgColor", "isPublic", "expiresAtMs", "createdAt"]
     }
   },
   "firestore": {
@@ -235,6 +253,10 @@
     "/calls/{callId}/signals/{signalId}": {
       "schema": { "$ref": "#/entities/CallSignal" },
       "description": "Serverless WebRTC offer/answer/ICE signaling subcollection scoped to active call participants."
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "24-hour ephemeral Status updates displayed in the Updates tab."
     }
   }
 }

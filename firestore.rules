@@ -254,6 +254,24 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidStatusUpdate(data, statusId) {
+      return data.keys().hasAll(['id', 'authorId', 'authorName', 'text', 'bgColor', 'isPublic', 'expiresAtMs', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'authorId', 'authorName', 'authorAvatarUrl', 'authorBadge',
+          'text', 'bgColor', 'isPublic', 'expiresAtMs', 'createdAt'
+        ])
+        && data.id is string && data.id == statusId && isValidId(data.id)
+        && data.authorId is string && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && (!('authorAvatarUrl' in data) || (data.authorAvatarUrl is string && data.authorAvatarUrl.size() <= 500))
+        && (!('authorBadge' in data) || (data.authorBadge in ['none', 'gold', 'silver', 'blue']))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 280
+        && data.bgColor is string && data.bgColor.size() == 7 && data.bgColor.matches('^#[0-9A-Fa-f]{6}$')
+        && data.isPublic is bool && data.isPublic == true
+        && data.expiresAtMs is int && data.expiresAtMs > 0 && data.expiresAtMs <= 9999999999999
+        && data.createdAt is timestamp;
+    }
+
     // Connection test doc
     match /test/{docId} {
       allow get: if isSignedIn() && docId == 'connection';
@@ -619,6 +637,24 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
+    }
+
+    // 24-hour Ephemeral Status Updates
+    match /statuses/{statusId} {
+      allow get: if isSignedIn() && isValidId(statusId) && resource.data.isPublic == true;
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isSignedIn()
+        && isValidId(statusId)
+        && isValidStatusUpdate(incoming(), statusId)
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(statusId)
+        && (existing().authorId == request.auth.uid || isSuperAdmin());
     }
   }
 }

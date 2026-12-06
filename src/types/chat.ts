@@ -265,3 +265,17 @@ export interface MediaDeviceChoices {
   selectedVideoId: string;
   selectedAudioId: string;
 }
+
+export interface StatusUpdateDoc {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorAvatarUrl?: string;
+  authorBadge?: BadgeTier;
+  text: string;
+  bgColor: string;
+  isPublic: boolean;
+  expiresAtMs: number;
+  createdAt?: Timestamp | null;
+}
+

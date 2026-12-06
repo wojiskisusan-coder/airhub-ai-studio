@@ -2,6 +2,7 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -24,6 +25,7 @@ import {
   GroupKind,
   PublicKeyJwk,
   SUPER_ADMIN_EMAIL,
+  StatusUpdateDoc,
   SyncedPrivateKeyJwk,
   UserPrivateAccount,
   UserPublicProfile,
@@ -1645,3 +1647,63 @@ export async function endCallSessionDoc(callId: string): Promise<void> {
     handleFirestoreError(error, OperationType.UPDATE, callPath);
   }
 }
+
+export async function createStatusUpdateDoc(params: {
+  author: UserPublicProfile;
+  text: string;
+  bgColor: string;
+}): Promise<StatusUpdateDoc> {
+  const cleanText = params.text.trim().slice(0, 280);
+  if (!cleanText) throw new Error('Status text cannot be empty');
+  const statusId = `st_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const bgColor = /^#[0-9A-Fa-f]{6}$/.test(params.bgColor) ? params.bgColor : '#1DAB61';
+  const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+
+  const payload: Record<string, unknown> = {
+    id: statusId,
+    authorId: params.author.uid,
+    authorName: params.author.displayName.slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX),
+    text: cleanText,
+    bgColor,
+    isPublic: true,
+    expiresAtMs,
+    createdAt: serverTimestamp(),
+  };
+
+  if (params.author.avatarUrl && params.author.avatarUrl.length <= BLUEPRINT_LIMITS.AVATAR_URL_MAX) {
+    payload.authorAvatarUrl = params.author.avatarUrl;
+  }
+  if (params.author.verifiedBadge) {
+    payload.authorBadge = params.author.verifiedBadge;
+  }
+
+  const path = `statuses/${statusId}`;
+  try {
+    await setDoc(doc(db, 'statuses', statusId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id: statusId,
+    authorId: params.author.uid,
+    authorName: params.author.displayName,
+    authorAvatarUrl: params.author.avatarUrl,
+    authorBadge: params.author.verifiedBadge,
+    text: cleanText,
+    bgColor,
+    isPublic: true,
+    expiresAtMs,
+    createdAt: null,
+  };
+}
+
+export async function deleteStatusUpdateDoc(statusId: string): Promise<void> {
+  const path = `statuses/${statusId}`;
+  try {
+    await deleteDoc(doc(db, 'statuses', statusId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
