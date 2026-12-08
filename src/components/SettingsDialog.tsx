@@ -531,12 +531,16 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   <span>
                     {privateSettings.phoneVerifiedAtMs
                       ? 'Verified Phone Number'
+                      : privateSettings.phoneVerificationRequested
+                      ? 'Phone Approval Pending'
                       : 'Phone Verification Required'}
                   </span>
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {privateSettings.phoneVerifiedAtMs
                     ? `${privateSettings.phoneNumber || 'Verified'} · Only visible to people you permit`
+                    : privateSettings.phoneVerificationRequested
+                    ? `${privateSettings.phoneNumber || 'Submitted'} · Waiting for Super Admin approval`
                     : (() => {
                         const deadline =
                           privateSettings.phoneDeadlineAtMs ||
@@ -546,8 +550,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                           Math.ceil((deadline - Date.now()) / (60 * 60 * 1000))
                         );
                         return remHours >= 24
-                          ? `Verify within ${Math.ceil(remHours / 24)} day(s) to prevent suspension.`
-                          : `Verify within ${remHours} hour(s) to prevent suspension.`;
+                          ? `Submit mobile number for Super Admin approval within ${Math.ceil(remHours / 24)} day(s).`
+                          : `Submit mobile number for Super Admin approval within ${remHours} hour(s).`;
                       })()}
                 </p>
               </div>
@@ -562,7 +566,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     onOpenPhoneVerify();
                   }}
                 >
-                  {privateSettings.phoneVerifiedAtMs ? 'Change' : 'Verify OTP'}
+                  {privateSettings.phoneVerifiedAtMs
+                    ? 'Change'
+                    : privateSettings.phoneVerificationRequested
+                    ? 'Reviewing'
+                    : 'Add Number'}
                 </Button>
               )}
             </section>

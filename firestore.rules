@@ -59,7 +59,7 @@ service cloud.firestore {
           'uid', 'displayName', 'handle', 'accountType', 'role', 'company', 'industry',
           'skills', 'website', 'openToCollab', 'location', 'bio', 'availability',
           'avatarUrl', 'accentColor', 'verifiedBadge', 'badgePerks', 'badgeGrantedBy',
-          'isGuest', 'guestExpiresAtMs', 'phoneVerified', 'accountStatus',
+          'isGuest', 'guestExpiresAtMs', 'phoneVerified', 'phoneVerificationRequested', 'accountStatus',
           'publicKeyJwk', 'publicKeyHistory', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
@@ -83,6 +83,7 @@ service cloud.firestore {
         && (!('isGuest' in data) || (data.isGuest is bool))
         && (!('guestExpiresAtMs' in data) || (data.guestExpiresAtMs is int && data.guestExpiresAtMs > 0 && data.guestExpiresAtMs <= 9999999999999))
         && (!('phoneVerified' in data) || (data.phoneVerified is bool))
+        && (!('phoneVerificationRequested' in data) || (data.phoneVerificationRequested is bool))
         && (!('accountStatus' in data) || (data.accountStatus in ['active', 'suspended']))
         && isValidPublicKeyJwk(data.publicKeyJwk)
         && (!('publicKeyHistory' in data) || (data.publicKeyHistory is list && data.publicKeyHistory.size() <= 12 && (data.publicKeyHistory.size() == 0 || isValidPublicKeyJwk(data.publicKeyHistory[0]))))
@@ -94,6 +95,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'relayOnlyMode', 'autoReconnect', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'email', 'phoneNumber', 'phoneVerifiedAtMs', 'phoneDeadlineAtMs',
+          'phoneVerificationRequested',
           'accountStatus', 'suspendedAtMs', 'suspensionEmailSentAtMs',
           'relayOnlyMode', 'autoReconnect', 'chatTheme', 'e2eeSyncedKey', 'e2eeKeyHistory', 'updatedAt'
         ])
@@ -102,6 +104,7 @@ service cloud.firestore {
         && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() >= 7 && data.phoneNumber.size() <= 32))
         && (!('phoneVerifiedAtMs' in data) || (data.phoneVerifiedAtMs is int && data.phoneVerifiedAtMs > 0 && data.phoneVerifiedAtMs <= 9999999999999))
         && (!('phoneDeadlineAtMs' in data) || (data.phoneDeadlineAtMs is int && data.phoneDeadlineAtMs > 0 && data.phoneDeadlineAtMs <= 9999999999999))
+        && (!('phoneVerificationRequested' in data) || (data.phoneVerificationRequested is bool))
         && (!('accountStatus' in data) || (data.accountStatus in ['active', 'suspended']))
         && (!('suspendedAtMs' in data) || (data.suspendedAtMs is int && data.suspendedAtMs > 0 && data.suspendedAtMs <= 9999999999999))
         && (!('suspensionEmailSentAtMs' in data) || (data.suspensionEmailSentAtMs is int && data.suspensionEmailSentAtMs > 0 && data.suspensionEmailSentAtMs <= 9999999999999))
@@ -430,11 +433,12 @@ service cloud.firestore {
               'displayName', 'handle', 'accountType', 'role', 'company', 'industry',
               'skills', 'website', 'openToCollab', 'location', 'bio', 'availability',
               'avatarUrl', 'accentColor', 'isGuest', 'guestExpiresAtMs', 'phoneVerified',
+              'phoneVerificationRequested',
               'accountStatus', 'publicKeyJwk', 'publicKeyHistory', 'updatedAt'
             ]))
           || (isSuperAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'verifiedBadge', 'badgePerks', 'badgeGrantedBy', 'updatedAt'
+              'verifiedBadge', 'badgePerks', 'badgeGrantedBy', 'phoneVerified', 'phoneVerificationRequested', 'accountStatus', 'updatedAt'
             ]))
           || (isSuperAdmin()
             && request.auth.uid == userId
@@ -442,14 +446,14 @@ service cloud.firestore {
               'displayName', 'handle', 'accountType', 'role', 'company', 'industry',
               'skills', 'website', 'openToCollab', 'location', 'bio', 'availability',
               'avatarUrl', 'accentColor', 'verifiedBadge', 'badgePerks', 'badgeGrantedBy',
-              'isGuest', 'guestExpiresAtMs', 'phoneVerified', 'accountStatus',
+              'isGuest', 'guestExpiresAtMs', 'phoneVerified', 'phoneVerificationRequested', 'accountStatus',
               'publicKeyJwk', 'publicKeyHistory', 'updatedAt'
             ]))
         );
 
       // Private PII, synced E2EE keyring, & owner settings
       match /private/{docId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && request.auth.uid == userId;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isSuperAdmin());
         allow list: if false;
 
         allow create: if isSignedIn()
@@ -464,12 +468,13 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(docId)
           && docId == 'settings'
-          && request.auth.uid == userId
+          && (request.auth.uid == userId || isSuperAdmin())
           && isValidUserPrivateAccount(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'email', 'phoneNumber', 'phoneVerifiedAtMs', 'phoneDeadlineAtMs',
+            'phoneVerificationRequested',
             'accountStatus', 'suspendedAtMs', 'suspensionEmailSentAtMs',
             'relayOnlyMode', 'autoReconnect', 'chatTheme', 'e2eeSyncedKey', 'e2eeKeyHistory', 'updatedAt'
           ]);

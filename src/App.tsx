@@ -3995,6 +3995,7 @@ export default function App() {
           }
           userEmail={firebaseUser?.email || ''}
           currentPhoneNumber={privateSettings.phoneNumber}
+          phoneVerificationRequested={Boolean(currentUser.phoneVerificationRequested || privateSettings.phoneVerificationRequested)}
           deadlineAtMs={privateSettings.phoneDeadlineAtMs}
           onVerified={async (e164Phone) => {
             await recordPhoneVerifiedSuccess(currentUser.uid, e164Phone);

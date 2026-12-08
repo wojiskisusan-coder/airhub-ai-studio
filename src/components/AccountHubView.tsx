@@ -216,11 +216,15 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
                   <h3 className="text-sm font-bold">
                     {privateSettings.phoneVerifiedAtMs
                       ? 'Phone Number Verified'
+                      : privateSettings.phoneVerificationRequested
+                      ? 'Phone Approval Pending'
                       : 'Phone Verification Required'}
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     {privateSettings.phoneVerifiedAtMs
                       ? `${privateSettings.phoneNumber || 'Verified'} · Hidden unless you permit a contact`
+                      : privateSettings.phoneVerificationRequested
+                      ? `${privateSettings.phoneNumber || 'Submitted'} · Waiting for Super Admin approval`
                       : (() => {
                           const deadline =
                             privateSettings.phoneDeadlineAtMs ||
@@ -230,8 +234,8 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
                             Math.ceil((deadline - Date.now()) / (60 * 60 * 1000))
                           );
                           return remHours >= 24
-                            ? `Verify within ${Math.ceil(remHours / 24)} day(s) via OTP to avoid suspension.`
-                            : `Verify within ${remHours} hour(s) via OTP to avoid suspension.`;
+                            ? `Submit mobile number for Super Admin approval within ${Math.ceil(remHours / 24)} day(s).`
+                            : `Submit mobile number for Super Admin approval within ${remHours} hour(s).`;
                         })()}
                   </p>
                 </div>
@@ -244,7 +248,11 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
                   className="h-9 rounded-full shrink-0"
                   onClick={onOpenPhoneVerify}
                 >
-                  {privateSettings.phoneVerifiedAtMs ? 'Change' : 'Verify OTP'}
+                  {privateSettings.phoneVerifiedAtMs
+                    ? 'Change'
+                    : privateSettings.phoneVerificationRequested
+                    ? 'Reviewing'
+                    : 'Add Number'}
                 </Button>
               )}
             </div>

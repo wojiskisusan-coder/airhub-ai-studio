@@ -1072,6 +1072,7 @@ export async function recordPhoneVerifiedSuccess(
     await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
       phoneNumber: cleanPhone,
       phoneVerifiedAtMs: nowMs,
+      phoneVerificationRequested: false,
       accountStatus: 'active' as AccountStatus,
       updatedAt: serverTimestamp(),
     });
@@ -1082,11 +1083,67 @@ export async function recordPhoneVerifiedSuccess(
   try {
     await updateDoc(doc(db, 'users', uid), {
       phoneVerified: true,
+      phoneVerificationRequested: false,
       accountStatus: 'active' as AccountStatus,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function requestPhoneVerification(
+  uid: string,
+  phoneNumber: string
+): Promise<void> {
+  const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+      phoneNumber: cleanPhone,
+      phoneVerificationRequested: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/private/settings`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      phoneVerificationRequested: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function adminApprovePhoneVerification(
+  targetUid: string,
+  phoneNumber: string
+): Promise<void> {
+  const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(db, 'users', targetUid, 'private', 'settings'), {
+      phoneNumber: cleanPhone,
+      phoneVerifiedAtMs: nowMs,
+      phoneVerificationRequested: false,
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}/private/settings`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      phoneVerified: true,
+      phoneVerificationRequested: false,
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
   }
 }
 

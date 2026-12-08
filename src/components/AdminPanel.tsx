@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   Check,
   Loader2,
+  Phone,
   Search,
   Shield,
   Sparkles,
@@ -17,7 +18,7 @@ import {
   UserPublicProfile,
 } from '../types/chat';
 import { db, formatAppError } from '../lib/firebase';
-import { grantUserVerifiedBadge, isSuperAdminEmail } from '../lib/realtimeClient';
+import { adminApprovePhoneVerification, grantUserVerifiedBadge, isSuperAdminEmail } from '../lib/realtimeClient';
 import { VerifiedBadge, VerifiedSealSvg } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -52,8 +53,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   allUsers,
 }) => {
   const [search, setSearch] = useState('');
-  const [tierFilter, setTierFilter] = useState<'all' | BadgeTier>('all');
+  const [tierFilter, setTierFilter] = useState<'all' | 'pending_phone' | BadgeTier>('all');
   const [editingUser, setEditingUser] = useState<UserPublicProfile | null>(null);
+  const [approvingPhoneUser, setApprovingPhoneUser] = useState<UserPublicProfile | null>(null);
+  const [phoneToApprove, setPhoneToApprove] = useState<string>('');
+  const [loadingPhoneDetails, setLoadingPhoneDetails] = useState<boolean>(false);
   const [selectedTier, setSelectedTier] = useState<BadgeTier>('gold');
   const [selectedPerks, setSelectedPerks] = useState<string[]>([]);
   const [savingUid, setSavingUid] = useState<string | null>(null);
@@ -86,6 +90,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return Array.from(byUid.values());
   }, [allUsers, directoryUsers]);
 
+  const pendingPhoneCount = useMemo(() => {
+    return effectiveUsers.filter((u) => u.phoneVerificationRequested && !u.phoneVerified).length;
+  }, [effectiveUsers]);
+
   const stats = useMemo(() => {
     let gold = 0;
     let silver = 0;
@@ -97,14 +105,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       else if (u.verifiedBadge === 'blue') blue += 1;
       if (u.accountType === 'hybrid' || u.accountType === 'enterprise') hybrid += 1;
     }
-    return { total: effectiveUsers.length, gold, silver, blue, hybrid };
-  }, [effectiveUsers]);
+    return { total: effectiveUsers.length, gold, silver, blue, hybrid, pendingPhone: pendingPhoneCount };
+  }, [effectiveUsers, pendingPhoneCount]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return effectiveUsers
       .filter((u) => {
-        if (tierFilter !== 'all') {
+        if (tierFilter === 'pending_phone') {
+          if (!u.phoneVerificationRequested && u.phoneVerified) return false;
+        } else if (tierFilter !== 'all') {
           const userTier = u.verifiedBadge || 'none';
           if (userTier !== tierFilter) return false;
         }
@@ -118,6 +128,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         );
       })
       .sort((a, b) => {
+        if (tierFilter === 'pending_phone' || a.phoneVerificationRequested !== b.phoneVerificationRequested) {
+          if (a.phoneVerificationRequested && !b.phoneVerificationRequested) return -1;
+          if (!a.phoneVerificationRequested && b.phoneVerificationRequested) return 1;
+        }
         const rank = (t?: BadgeTier) =>
           t === 'gold' ? 3 : t === 'silver' ? 2 : t === 'blue' ? 1 : 0;
         return rank(b.verifiedBadge) - rank(a.verifiedBadge) || a.displayName.localeCompare(b.displayName);
@@ -137,6 +151,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ? target.badgePerks
         : BADGE_TIER_CONFIG[tier].defaultPerks
     );
+  };
+
+  const openPhoneApprovalModal = async (target: UserPublicProfile) => {
+    setApprovingPhoneUser(target);
+    setLoadingPhoneDetails(true);
+    setPhoneToApprove('+');
+    try {
+      const snap = await getDoc(doc(db, 'users', target.uid, 'private', 'settings'));
+      if (snap.exists() && snap.data()?.phoneNumber) {
+        setPhoneToApprove(snap.data().phoneNumber);
+      } else {
+        setPhoneToApprove('+14155552671');
+      }
+    } catch {
+      setPhoneToApprove('+14155552671');
+    } finally {
+      setLoadingPhoneDetails(false);
+    }
+  };
+
+  const handleConfirmPhoneApproval = async () => {
+    if (!approvingPhoneUser) return;
+    setSavingUid(approvingPhoneUser.uid);
+    try {
+      await adminApprovePhoneVerification(approvingPhoneUser.uid, phoneToApprove);
+      toast.success(`Approved mobile number ${phoneToApprove} for ${approvingPhoneUser.displayName}`);
+      setApprovingPhoneUser(null);
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to approve phone verification'));
+    } finally {
+      setSavingUid(null);
+    }
   };
 
   const handleQuickAssign = async (target: UserPublicProfile, tier: BadgeTier) => {
@@ -204,13 +250,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto scrollbar-thin p-5 space-y-4">
-          {/* Directory Metrics Strip (text-only crisp numbers, no boxed pills) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {/* Directory Metrics Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             <div className="rounded-xl bg-secondary/60 border border-border p-3">
               <div className="text-[11px] text-muted-foreground flex items-center gap-1">
                 <Users className="w-3.5 h-3.5 text-primary" /> Accounts
               </div>
               <div className="text-xl font-bold tabular-nums mt-0.5">{stats.total}</div>
+            </div>
+            <div
+              onClick={() => setTierFilter('pending_phone')}
+              className={`rounded-xl border p-3 cursor-pointer transition-colors ${
+                tierFilter === 'pending_phone'
+                  ? 'bg-amber-500/20 border-amber-500/50 ring-1 ring-amber-500/30'
+                  : 'bg-secondary/60 border-border hover:bg-secondary'
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <Phone className="w-3.5 h-3.5 text-amber-500" /> Pending Phone
+              </div>
+              <div className="text-xl font-bold tabular-nums mt-0.5 text-amber-600 dark:text-amber-400">
+                {stats.pendingPhone}
+              </div>
             </div>
             <div className="rounded-xl bg-secondary/60 border border-border p-3">
               <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
@@ -246,7 +307,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               />
             </div>
             <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
-              {(['all', 'gold', 'silver', 'blue', 'none'] as const).map((tier) => (
+              <button
+                type="button"
+                onClick={() => setTierFilter('all')}
+                className={`h-11 px-3 rounded-xl text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                  tierFilter === 'all'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-secondary/70 text-foreground hover:bg-secondary'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setTierFilter('pending_phone')}
+                className={`h-11 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                  tierFilter === 'pending_phone'
+                    ? 'bg-amber-600 text-white font-semibold'
+                    : stats.pendingPhone > 0
+                    ? 'bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                    : 'bg-secondary/70 text-foreground hover:bg-secondary'
+                }`}
+              >
+                <Phone className="w-3.5 h-3.5" />
+                <span>Pending Phone ({stats.pendingPhone})</span>
+              </button>
+              {(['gold', 'silver', 'blue', 'none'] as const).map((tier) => (
                 <button
                   key={tier}
                   type="button"
@@ -356,6 +442,73 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
 
+          {/* Super Admin Phone Approval Drawer */}
+          {approvingPhoneUser && (
+            <div className="rounded-2xl bg-amber-500/10 border border-amber-500/40 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 grid place-items-center text-amber-600 dark:text-amber-400 shrink-0">
+                    <Phone className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-foreground">
+                      Approve Mobile Number for {approvingPhoneUser.displayName}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground truncate">
+                      {approvingPhoneUser.handle} · Super Admin Review (No Firebase SMS needed)
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setApprovingPhoneUser(null)}
+                  className="w-8 h-8 rounded-lg hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Mobile Phone Number (E.164)</label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={phoneToApprove}
+                    onChange={(e) => setPhoneToApprove(e.target.value)}
+                    placeholder="+14155552671"
+                    disabled={loadingPhoneDetails || savingUid === approvingPhoneUser.uid}
+                    className="h-10 text-sm font-mono"
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Review the number submitted by the user or specify an approved phone number. Approving will activate the account and mark phone verification complete immediately without Firebase SMS.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setApprovingPhoneUser(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                  disabled={loadingPhoneDetails || savingUid === approvingPhoneUser.uid}
+                  onClick={() => void handleConfirmPhoneApproval()}
+                >
+                  {savingUid === approvingPhoneUser.uid ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5 mr-1.5" />
+                  )}
+                  Approve &amp; Verify Number
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* Account List */}
           <div className="space-y-2">
             {filteredUsers.map((user) => {
@@ -374,9 +527,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </AvatarFallback>
                     </Avatar>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-sm truncate">{user.displayName}</span>
                         <VerifiedBadge tier={user.verifiedBadge} perks={user.badgePerks} size="sm" interactive />
+                        {user.phoneVerified && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                            <Check className="w-3 h-3" /> Phone Verified
+                          </span>
+                        )}
+                        {user.phoneVerificationRequested && !user.phoneVerified && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 text-amber-700 dark:text-amber-300 font-semibold animate-pulse flex items-center gap-1">
+                            <Phone className="w-3 h-3" /> Approval Requested
+                          </span>
+                        )}
                         {isSelf && (
                           <span className="text-[11px] font-medium text-amber-500">· You</span>
                         )}
@@ -389,6 +552,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void openPhoneApprovalModal(user)}
+                      className={`h-9 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        user.phoneVerificationRequested && !user.phoneVerified
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-sm ring-2 ring-amber-500/40 animate-pulse'
+                          : user.phoneVerified
+                          ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
+                          : 'bg-secondary/70 hover:bg-secondary text-foreground'
+                      }`}
+                      title={user.phoneVerified ? 'Manage Verified Phone' : 'Approve / Add Phone'}
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>
+                        {user.phoneVerificationRequested && !user.phoneVerified
+                          ? 'Approve Phone'
+                          : user.phoneVerified
+                          ? 'Phone ✓'
+                          : 'Add Phone'}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       disabled={busy}

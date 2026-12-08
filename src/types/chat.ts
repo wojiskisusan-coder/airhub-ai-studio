@@ -97,6 +97,7 @@ export interface UserPublicProfile {
   isGuest?: boolean;
   guestExpiresAtMs?: number;
   phoneVerified?: boolean;
+  phoneVerificationRequested?: boolean;
   accountStatus?: AccountStatus;
   publicKeyJwk: PublicKeyJwk;
   publicKeyHistory?: PublicKeyJwk[];
@@ -110,6 +111,7 @@ export interface UserPrivateAccount {
   phoneNumber?: string;
   phoneVerifiedAtMs?: number;
   phoneDeadlineAtMs?: number;
+  phoneVerificationRequested?: boolean;
   accountStatus?: AccountStatus;
   suspendedAtMs?: number;
   suspensionEmailSentAtMs?: number;
