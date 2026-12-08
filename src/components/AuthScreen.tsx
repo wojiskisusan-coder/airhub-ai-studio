@@ -3,8 +3,11 @@ import { User } from 'firebase/auth';
 import {
   Briefcase,
   Building2,
+  ExternalLink,
+  KeyRound,
   Loader2,
   LogOut,
+  Mail,
   Plus,
   Upload,
   User as UserIcon,
@@ -34,6 +37,11 @@ interface AuthScreenProps {
   firebaseUser: User | null;
   onGoogleSignIn: () => Promise<void>;
   onGuestSignIn: (guestName?: string) => Promise<void>;
+  onEmailAuth?: (params: {
+    mode: 'signup' | 'signin';
+    email: string;
+    password: string;
+  }) => Promise<void>;
   onSignOut: () => Promise<void>;
   onProfileCreated: (privateKey: CryptoKey) => void;
   authError: string | null;
@@ -53,13 +61,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   firebaseUser,
   onGoogleSignIn,
   onGuestSignIn,
+  onEmailAuth,
   onSignOut,
   onProfileCreated,
   authError,
   signingIn,
   guestNotice,
 }) => {
-  const isGuestAuth = Boolean(firebaseUser?.isAnonymous);
+  const isGuestAuth = Boolean(
+    firebaseUser?.isAnonymous || firebaseUser?.email?.endsWith('@guest.airhub.app')
+  );
   const initialName = firebaseUser?.displayName || '';
   const [accountType, setAccountType] = useState<AccountType>(isGuestAuth ? 'personal' : 'hybrid');
   const [displayName, setDisplayName] = useState(initialName);
@@ -79,6 +90,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(firebaseUser?.photoURL || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [authTab, setAuthTab] = useState<'guest' | 'email'>('guest');
+  const [emailMode, setEmailMode] = useState<'signup' | 'signin'>('signup');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [guestNickname, setGuestNickname] = useState('');
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -209,7 +224,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <span>Zero-trust E2EE + Up to 100 MB Encrypted Files</span>
             </p>
             <p className="leading-relaxed">
-              Sign in with Google for synced cloud identity &amp; multi-device calls, or launch Instant Guest Mode in 1 tap with zero setup.
+              Continue with Google, create an Email account, or sign up as a live Guest to message and send chat requests to real AirHub users.
             </p>
           </div>
 
@@ -220,8 +235,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           )}
 
           {authError && (
-            <div className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-              {authError}
+            <div className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive space-y-1.5 break-words">
+              <p>{authError}</p>
+              {authError.includes('authentication/providers') && (
+                <a
+                  href="https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/providers"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 text-destructive hover:opacity-85"
+                >
+                  <span>Open Firebase Auth Sign-in Providers</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
           )}
 
@@ -257,32 +283,130 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <span>{signingIn ? 'Signing in…' : 'Continue with Google'}</span>
             </Button>
 
-            <div className="rounded-2xl bg-secondary/45 border border-border/70 p-2.5 space-y-2">
-              <div className="flex items-center gap-2">
-                <Input
-                  type="text"
-                  maxLength={BLUEPRINT_LIMITS.DISPLAY_NAME_MAX}
-                  value={guestNickname}
-                  onChange={(e) => setGuestNickname(e.target.value)}
-                  placeholder="Optional guest name (e.g. Alex)"
-                  className="h-9 rounded-xl bg-background/80 text-xs"
-                />
+            <div className="rounded-2xl bg-secondary/45 border border-border/70 p-3 space-y-2.5">
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-background/70 p-1 border border-border/60">
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('guest')}
+                  className={`h-8 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    authTab === 'guest'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <UserIcon className="w-3.5 h-3.5" />
+                  <span>Guest Sign-Up</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('email')}
+                  className={`h-8 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    authTab === 'email'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Email Account</span>
+                </button>
               </div>
-              <Button
-                type="button"
-                variant="secondary"
-                className="w-full min-h-[44px] rounded-xl font-semibold bg-primary/12 hover:bg-primary/20 text-foreground border border-primary/25"
-                disabled={signingIn}
-                onClick={() => void onGuestSignIn(guestNickname)}
-              >
-                <UserIcon className="w-4 h-4 text-primary" />
-                <span>Continue as Guest · Instant 1-Tap</span>
-              </Button>
+
+              {authTab === 'guest' ? (
+                <div className="space-y-2">
+                  <Input
+                    type="text"
+                    maxLength={BLUEPRINT_LIMITS.DISPLAY_NAME_MAX}
+                    value={guestNickname}
+                    onChange={(e) => setGuestNickname(e.target.value)}
+                    placeholder="Display name (e.g. Alex)"
+                    className="h-9 rounded-xl bg-background/85 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="w-full min-h-[42px] rounded-xl font-semibold bg-primary/14 hover:bg-primary/22 text-foreground border border-primary/25"
+                    disabled={signingIn}
+                    onClick={() => void onGuestSignIn(guestNickname)}
+                  >
+                    {signingIn ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                    ) : (
+                      <UserPlus className="w-4 h-4 text-primary" />
+                    )}
+                    <span>{signingIn ? 'Signing up guest…' : 'Sign Up as Guest · Live Chat'}</span>
+                  </Button>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (onEmailAuth) {
+                      void onEmailAuth({
+                        mode: emailMode,
+                        email: emailInput,
+                        password: passwordInput,
+                      });
+                    }
+                  }}
+                  className="space-y-2"
+                >
+                  <div className="flex items-center justify-between text-[11px] px-0.5">
+                    <span className="font-medium text-muted-foreground">
+                      {emailMode === 'signup' ? 'Create a new account' : 'Sign in with email'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEmailMode((prev) => (prev === 'signup' ? 'signin' : 'signup'))
+                      }
+                      className="font-semibold text-primary hover:underline cursor-pointer"
+                    >
+                      {emailMode === 'signup' ? 'Have an account? Sign In' : 'New here? Sign Up'}
+                    </button>
+                  </div>
+                  <Input
+                    type="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="you@example.com"
+                    className="h-9 rounded-xl bg-background/85 text-xs"
+                  />
+                  <Input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Password (min 6 characters)"
+                    className="h-9 rounded-xl bg-background/85 text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    className="w-full min-h-[42px] rounded-xl font-semibold bg-primary/14 hover:bg-primary/22 text-foreground border border-primary/25"
+                    disabled={signingIn || !onEmailAuth}
+                  >
+                    {signingIn ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                    ) : (
+                      <KeyRound className="w-4 h-4 text-primary" />
+                    )}
+                    <span>
+                      {signingIn
+                        ? 'Please wait…'
+                        : emailMode === 'signup'
+                        ? 'Sign Up with Email'
+                        : 'Sign In with Email'}
+                    </span>
+                  </Button>
+                </form>
+              )}
             </div>
           </div>
           <p className="mt-3 text-[11px] text-center text-muted-foreground leading-relaxed flex items-center justify-center gap-1.5">
             <AnimatedShieldLockIcon className="w-3.5 h-3.5 text-primary shrink-0" active />
-            <span>Pre-approved 2-hour Guest access · No phone or Firebase setup needed</span>
+            <span>Live 2-hour encrypted Guest accounts can chat with real AirHub users</span>
           </p>
           <div className="mt-3 flex justify-center">
             <PWAInstallButton />
@@ -579,7 +703,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             />
           </div>
 
-          {error && <p className="text-xs font-medium text-destructive">{error}</p>}
+          {(error || authError) && (
+            <p className="text-xs font-medium text-destructive">{error || authError}</p>
+          )}
 
           <Button
             type="submit"

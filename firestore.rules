@@ -23,7 +23,11 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && (request.auth.token.email_verified == true || isGuestAuth());
+      return request.auth != null && (
+        request.auth.token.email_verified == true
+        || isGuestAuth()
+        || request.auth.token.firebase.sign_in_provider == 'password'
+      );
     }
 
     function isSuperAdmin() {

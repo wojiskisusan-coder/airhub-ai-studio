@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
+  createUserWithEmailAndPassword,
   linkWithPopup,
   onAuthStateChanged,
   signInAnonymously,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   User,
@@ -13,6 +15,7 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  limit,
   onSnapshot,
   query,
   where,
@@ -84,6 +87,7 @@ import {
   decodeEncryptedEnvelope,
   expireStaleRingingCall,
   fetchServerPrivateSettings,
+  fetchUsersByIds,
   grantPhoneShare,
   grantUserVerifiedBadge,
   isCallSessionExpired,
@@ -101,7 +105,6 @@ import {
 } from './lib/realtimeClient';
 import {
   clearLocalGuestSession,
-  createLocalGuestSession,
   LocalGuestWorkspaceState,
   subscribeLocalGuestState,
 } from './lib/guestSession';
@@ -368,6 +371,7 @@ export default function App() {
   const joinedGroupsLoadedRef = useRef<boolean>(false);
   const hydratedConvIdsRef = useRef<Set<string>>(new Set());
   const hydratedGroupIdsRef = useRef<Set<string>>(new Set());
+  const fetchedPeerIdsRef = useRef<Set<string>>(new Set());
   const initialHistorySettledRef = useRef<boolean>(false);
   const [hydrationTick, setHydrationTick] = useState<number>(0);
   const notifiedCallIdsRef = useRef<Set<string>>(new Set());
@@ -405,9 +409,8 @@ export default function App() {
       setFirebaseUser(user);
       setAuthReady(true);
       if (user) {
-        if (!user.isAnonymous) {
-          clearLocalGuestSession();
-        }
+        clearLocalGuestSession();
+        setLocalGuestState(null);
         sessionBootEpochRef.current = Date.now();
         msgNotifArmedAtRef.current = Date.now() + 3000;
         seenLiveMsgIdsRef.current = loadNotifiedMessageIds(user.uid);
@@ -434,6 +437,7 @@ export default function App() {
         joinedGroupsLoadedRef.current = false;
         hydratedConvIdsRef.current.clear();
         hydratedGroupIdsRef.current.clear();
+        fetchedPeerIdsRef.current.clear();
         initialHistorySettledRef.current = false;
         roomLastReadRef.current = {};
         notifiedCallIdsRef.current.clear();
@@ -483,10 +487,11 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Subscribe to pre-approved Instant Guest Workspace state
+  // Clear any legacy local-only guest demo session so guests always use real live Firebase accounts
   useEffect(() => {
-    return subscribeLocalGuestState((st) => {
-      setLocalGuestState(st);
+    clearLocalGuestSession();
+    return subscribeLocalGuestState(() => {
+      setLocalGuestState(null);
     });
   }, []);
 
@@ -701,7 +706,8 @@ export default function App() {
 
     const usersQuery = query(
       collection(db, 'users'),
-      where('availability', 'in', ['available', 'in-call', 'busy', 'away'])
+      where('availability', 'in', ['available', 'in-call', 'busy', 'away']),
+      limit(50)
     );
     const unsubUsers = onSnapshot(
       usersQuery,
@@ -767,7 +773,8 @@ export default function App() {
 
     const publicGroupsQuery = query(
       collection(db, 'groups'),
-      where('isPublic', '==', true)
+      where('isPublic', '==', true),
+      limit(50)
     );
     const unsubPublicGroups = onSnapshot(
       publicGroupsQuery,
@@ -782,7 +789,8 @@ export default function App() {
 
     const statusesQuery = query(
       collection(db, 'statuses'),
-      where('isPublic', '==', true)
+      where('isPublic', '==', true),
+      limit(50)
     );
     const unsubStatuses = onSnapshot(
       statusesQuery,
@@ -1884,6 +1892,47 @@ export default function App() {
     [callerCalls, calleeCalls, participantCalls]
   );
 
+  // Hydrate peer profiles referenced in conversations or calls that fall outside the initial 50-user directory window
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const knownUids = new Set<string>([
+      firebaseUser.uid,
+      ...profiles.map((p) => p.uid),
+      ...extraPeers.map((p) => p.uid),
+    ]);
+    const needed = new Set<string>();
+    for (const conv of conversations) {
+      for (const pid of conv.participants || []) {
+        if (pid && !knownUids.has(pid) && !fetchedPeerIdsRef.current.has(pid)) {
+          needed.add(pid);
+        }
+      }
+    }
+    for (const call of allCallHistory) {
+      for (const pid of [call.callerId, call.calleeId, ...(call.participantIds || [])]) {
+        if (pid && !knownUids.has(pid) && !fetchedPeerIdsRef.current.has(pid)) {
+          needed.add(pid);
+        }
+      }
+    }
+    if (needed.size === 0) return;
+    const batch = Array.from(needed).slice(0, 30);
+    for (const pid of batch) fetchedPeerIdsRef.current.add(pid);
+    let cancelled = false;
+    void fetchUsersByIds(batch).then((loaded) => {
+      if (cancelled || loaded.length === 0) return;
+      setExtraPeers((prev) => {
+        const byUid = new Map<string, UserPublicProfile>();
+        for (const p of prev) byUid.set(p.uid, p);
+        for (const p of loaded) byUid.set(p.uid, p);
+        return Array.from(byUid.values());
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, profiles, extraPeers, conversations, allCallHistory]);
+
   const activeCall = useMemo(() => {
     const byId = new Map<string, CallSessionDoc>();
     const now = Date.now();
@@ -2801,8 +2850,43 @@ export default function App() {
     setAuthError(null);
     const desiredName = guestName?.trim();
     try {
-      const cred = await signInAnonymously(auth);
-      const guestUid = cred.user.uid;
+      let guestCred;
+      try {
+        guestCred = await signInAnonymously(auth);
+      } catch (anonErr) {
+        const code = (anonErr as { code?: string } | null)?.code || '';
+        const providerDisabled =
+          code === 'auth/operation-not-allowed' ||
+          code === 'auth/admin-restricted-operation' ||
+          code === 'auth/configuration-not-found';
+        if (!providerDisabled) {
+          throw anonErr;
+        }
+        // Fallback: real Firebase account via Email/Password guest registration (never an offline demo)
+        const randTag =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+            : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        const guestEmail = `guest_${randTag}@guest.airhub.app`;
+        const guestSecret = `AirHub#${randTag}!${Math.random().toString(36).slice(2, 10)}`;
+        try {
+          guestCred = await createUserWithEmailAndPassword(auth, guestEmail, guestSecret);
+        } catch (emailFallbackErr) {
+          const fallbackCode = (emailFallbackErr as { code?: string } | null)?.code || '';
+          if (
+            fallbackCode === 'auth/operation-not-allowed' ||
+            fallbackCode === 'auth/admin-restricted-operation' ||
+            fallbackCode === 'auth/configuration-not-found'
+          ) {
+            throw new Error(
+              'Guest sign-up requires Anonymous or Email/Password sign-in enabled in Firebase Console (https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/providers), or sign in with Google above.'
+            );
+          }
+          throw emailFallbackErr;
+        }
+      }
+
+      const guestUid = guestCred.user.uid;
       const { privateKey, publicKeyJwk, syncedKeyJwk } =
         await generateAndStoreIdentityKeyPair(guestUid);
       const shortTag = guestUid.slice(-4).toUpperCase();
@@ -2815,7 +2899,7 @@ export default function App() {
         accountType: 'personal',
         role: 'Guest Explorer',
         location: 'AirHub Guest',
-        bio: 'Instant Guest Session · End-to-End Encrypted',
+        bio: 'Live Guest Account · End-to-End Encrypted',
         accentColor: '#10B981',
         isGuest: true,
         publicKeyJwk,
@@ -2825,30 +2909,57 @@ export default function App() {
       const keys = await loadAllLocalIdentityKeys(guestUid);
       setSyncedIdentityRing(keys);
       if (keys[0]) setMyPublicKeyX(keys[0].x);
-      toast.success('Guest workspace ready');
-    } catch {
-      try {
-        const localUid = `guest_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-        const { privateKey, publicKeyJwk, syncedKeyJwk } =
-          await generateAndStoreIdentityKeyPair(localUid);
-        const session = await createLocalGuestSession({
-          uid: localUid,
-          displayName: desiredName,
-          publicKeyJwk,
-          e2eeSyncedKey: syncedKeyJwk,
-        });
-        setLocalGuestState(session);
-        setMyPrivateKey(privateKey);
-        const keys = await loadAllLocalIdentityKeys(localUid);
-        setSyncedIdentityRing(keys);
-        if (keys[0]) setMyPublicKeyX(keys[0].x);
-        setActiveSection('chats');
-        setSelectedPeerId(session.conciergeProfile.uid);
-        toast.success('Instant Guest Mode active — welcome to AirHub!');
-      } catch (fallbackErr) {
+      toast.success('Guest account created — you can message & request chats with real AirHub users!');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Guest sign-up failed');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleEmailAuth = async (params: {
+    mode: 'signup' | 'signin';
+    email: string;
+    password: string;
+  }) => {
+    const cleanEmail = params.email.trim();
+    if (!cleanEmail || !params.password) {
+      setAuthError('Enter both your email address and password.');
+      return;
+    }
+    if (params.mode === 'signup' && params.password.length < 6) {
+      setAuthError('Password must be at least 6 characters.');
+      return;
+    }
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      if (params.mode === 'signup') {
+        await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+        toast.success('Account created — finish your AirHub profile below.');
+      } else {
+        await signInWithEmailAndPassword(auth, cleanEmail, params.password);
+      }
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
         setAuthError(
-          fallbackErr instanceof Error ? fallbackErr.message : 'Guest sign-in failed'
+          'Email/Password sign-up is not yet enabled in Firebase Console (https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/providers). Enable Email/Password there or Continue with Google.'
         );
+      } else if (code === 'auth/email-already-in-use') {
+        setAuthError('An account with that email already exists. Switch to Sign In instead.');
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setAuthError('Incorrect email or password.');
+      } else if (code === 'auth/weak-password') {
+        setAuthError('Please choose a password with at least 6 characters.');
+      } else if (code === 'auth/invalid-email') {
+        setAuthError('Please enter a valid email address.');
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Email authentication failed');
       }
     } finally {
       setSigningIn(false);
@@ -2861,7 +2972,11 @@ export default function App() {
       await handleGoogleSignIn();
       return;
     }
-    if (!user.isAnonymous) return;
+    const isGuestUser =
+      user.isAnonymous ||
+      Boolean(user.email?.endsWith('@guest.airhub.app')) ||
+      Boolean(currentUser?.isGuest);
+    if (!isGuestUser) return;
     try {
       const result = await linkWithPopup(user, googleProvider);
       await result.user.getIdToken(true);
@@ -2880,22 +2995,19 @@ export default function App() {
 
   useEffect(() => {
     const now = Date.now();
-    if (isLocalGuest && currentUser?.guestExpiresAtMs) {
-      if (now > currentUser.guestExpiresAtMs) {
-        toast.error('Guest session has expired (2-hour limit).');
-        void handleSignOut();
-      }
-      return;
-    }
     if (!firebaseUser || !privateLoaded) return;
-    if (firebaseUser.isAnonymous && currentUser?.guestExpiresAtMs) {
+    const isGuestFirebase =
+      firebaseUser.isAnonymous ||
+      Boolean(firebaseUser.email?.endsWith('@guest.airhub.app')) ||
+      Boolean(currentUser?.isGuest);
+    if (isGuestFirebase && currentUser?.guestExpiresAtMs) {
       if (now > currentUser.guestExpiresAtMs) {
         toast.error('Guest session has expired (2-hour limit). Please sign in again.');
         void handleSignOut();
         return;
       }
     }
-    if (!firebaseUser.isAnonymous && !isSuperAdmin && !currentUser?.phoneVerified) {
+    if (!isGuestFirebase && !isSuperAdmin && profileLoaded && ownProfile && !currentUser?.phoneVerified) {
       if (!privateSettings?.phoneDeadlineAtMs) {
         const deadline = now + 3 * 24 * 60 * 60 * 1000;
         void backfillPhoneDeadlineIfMissing(firebaseUser.uid, deadline);
@@ -2909,7 +3021,7 @@ export default function App() {
         }
       }
     }
-  }, [firebaseUser, isLocalGuest, currentUser, privateSettings, privateLoaded, isSuperAdmin]);
+  }, [firebaseUser, currentUser, ownProfile, profileLoaded, privateSettings, privateLoaded, isSuperAdmin]);
 
   const handleSignOut = async () => {
     stopIncomingCallRing();
@@ -3283,7 +3395,7 @@ export default function App() {
     }
   };
 
-  if (!authReady || (firebaseUser && (!profileLoaded || !privateLoaded))) {
+  if (!authReady || (firebaseUser && (!profileLoaded || !privateLoaded || (signingIn && (!currentUser || !privateSettings))))) {
     return (
       <>
         <AppShellShimmer />
@@ -3299,6 +3411,7 @@ export default function App() {
           firebaseUser={firebaseUser}
           onGoogleSignIn={handleGoogleSignIn}
           onGuestSignIn={handleGuestSignIn}
+          onEmailAuth={handleEmailAuth}
           onSignOut={handleSignOut}
           onProfileCreated={(privateKey) => {
             setMyPrivateKey(privateKey);
@@ -4334,16 +4447,20 @@ export default function App() {
             (!isSuperAdmin &&
               !isLocalGuest &&
               !currentUser.isGuest &&
-              (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
-               Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))) ||
+              !firebaseUser?.isAnonymous &&
+              !firebaseUser?.email?.endsWith('@guest.airhub.app') &&
+              (Boolean(!currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
+               Boolean(!currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))) ||
             showPhoneVerifyModal
           }
           mode={
             !isSuperAdmin &&
             !isLocalGuest &&
             !currentUser.isGuest &&
-            (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
-             Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))
+            !firebaseUser?.isAnonymous &&
+            !firebaseUser?.email?.endsWith('@guest.airhub.app') &&
+            (Boolean(!currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
+             Boolean(!currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))
               ? 'suspended-gate'
               : 'modal'
           }
