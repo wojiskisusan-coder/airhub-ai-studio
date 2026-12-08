@@ -1,16 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   LogOut,
   Phone,
   ShieldAlert,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import { auth, BLUEPRINT_LIMITS, formatAppError } from '../lib/firebase';
 import { requestPhoneVerification } from '../lib/realtimeClient';
+import { SUPER_ADMIN_EMAIL } from '../types/chat';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
@@ -21,9 +20,6 @@ interface PhoneVerificationModalProps {
   userEmail?: string;
   currentPhoneNumber?: string;
   phoneVerificationRequested?: boolean;
-  deadlineAtMs?: number;
-  emailSent?: boolean;
-  onVerified: (verifiedE164Phone: string) => Promise<void>;
   onClose?: () => void;
   onSignOut?: () => void;
 }
@@ -43,7 +39,6 @@ export const PhoneVerificationModal: React.FC<PhoneVerificationModalProps> = ({
   userEmail,
   currentPhoneNumber,
   phoneVerificationRequested,
-  deadlineAtMs,
   onClose,
   onSignOut,
 }) => {
@@ -51,6 +46,13 @@ export const PhoneVerificationModal: React.FC<PhoneVerificationModalProps> = ({
   const [submitted, setSubmitted] = useState(Boolean(phoneVerificationRequested));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setPhoneInput(currentPhoneNumber || '+');
+    setSubmitted(Boolean(phoneVerificationRequested));
+    setError(null);
+  }, [open, currentPhoneNumber, phoneVerificationRequested]);
 
   if (!open) return null;
 
@@ -79,8 +81,6 @@ export const PhoneVerificationModal: React.FC<PhoneVerificationModalProps> = ({
       setBusy(false);
     }
   };
-
-  const remHours = deadlineAtMs ? Math.max(1, Math.ceil((deadlineAtMs - Date.now()) / (1000 * 60 * 60))) : 72;
 
   return (
     <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm grid place-items-center p-4">
@@ -128,7 +128,7 @@ export const PhoneVerificationModal: React.FC<PhoneVerificationModalProps> = ({
             </div>
             <h3 className="text-base font-bold text-foreground">Phone Number Submitted</h3>
             <p className="text-xs text-muted-foreground max-w-xs leading-relaxed">
-              Your mobile number has been submitted for Super Admin approval. Once approved by the administrator (mahmudnil48@gmail.com), your account will be verified automatically.
+              Your mobile number has been submitted for Super Admin approval. Once approved by the administrator ({SUPER_ADMIN_EMAIL}), your account will be verified automatically.
             </p>
             <div className="flex items-center gap-2 mt-2">
               <Button

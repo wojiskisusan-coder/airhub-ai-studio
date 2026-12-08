@@ -74,6 +74,26 @@ import {
   hasExternalRelay,
   resolveMediaUrl,
 } from './relayConfig';
+import {
+  guestCreateGroup,
+  guestCreateStatus,
+  guestDeleteDirectMessage,
+  guestDeleteGroupMessage,
+  guestDeleteStatus,
+  guestEditDirectMessage,
+  guestEditGroupMessage,
+  guestSendDirectMessage,
+  guestSendGroupMessage,
+  guestToggleConversationPin,
+  guestToggleDirectReaction,
+  guestToggleGroupPin,
+  guestToggleGroupReaction,
+  guestUpdateGroupProfile,
+  guestUpsertDirectAttachmentMessage,
+  guestUpsertGroupAttachmentMessage,
+  isLocalGuestModeActive,
+  updateLocalGuestProfile,
+} from './guestSession';
 
 export type RealtimeEventHandler = (event: string, payload: unknown) => void;
 
@@ -571,6 +591,10 @@ export async function updateUserProfileDocs(
     chatTheme?: ChatThemeId;
   }
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    updateLocalGuestProfile(patch);
+    return;
+  }
   const cleanName = (patch.displayName ?? profile.displayName)
     .trim()
     .slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX);
@@ -735,6 +759,10 @@ export async function updateUserChatTheme(
   privateSettings: UserPrivateAccount,
   chatTheme: ChatThemeId
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    updateLocalGuestProfile({ chatTheme });
+    return;
+  }
   const privatePath = `users/${uid}/private/settings`;
   try {
     await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
@@ -1045,6 +1073,9 @@ export async function respondToConversationRequest(
   peerUid: string,
   decision: 'accepted' | 'declined'
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    return;
+  }
   const convId = makeConversationId(myUid, peerUid);
   const convPath = `conversations/${convId}`;
   const updateData: Record<string, unknown> = {
@@ -1062,41 +1093,14 @@ export async function respondToConversationRequest(
   }
 }
 
-export async function recordPhoneVerifiedSuccess(
-  uid: string,
-  phoneNumber: string
-): Promise<void> {
-  const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
-  const nowMs = Date.now();
-  try {
-    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
-      phoneNumber: cleanPhone,
-      phoneVerifiedAtMs: nowMs,
-      phoneVerificationRequested: false,
-      accountStatus: 'active' as AccountStatus,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/private/settings`);
-  }
-
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      phoneVerified: true,
-      phoneVerificationRequested: false,
-      accountStatus: 'active' as AccountStatus,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
-  }
-}
-
 export async function requestPhoneVerification(
   uid: string,
   phoneNumber: string
 ): Promise<void> {
   const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  if (!BLUEPRINT_LIMITS.PHONE_PATTERN.test(cleanPhone)) {
+    throw new Error('Please enter a valid international E.164 mobile number.');
+  }
   try {
     await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
       phoneNumber: cleanPhone,
@@ -1122,6 +1126,9 @@ export async function adminApprovePhoneVerification(
   phoneNumber: string
 ): Promise<void> {
   const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  if (!BLUEPRINT_LIMITS.PHONE_PATTERN.test(cleanPhone)) {
+    throw new Error('Please enter a valid international E.164 mobile number.');
+  }
   const nowMs = Date.now();
   try {
     await updateDoc(doc(db, 'users', targetUid, 'private', 'settings'), {
@@ -1340,6 +1347,7 @@ export async function sendTypingStateFirestore(
   isActive: boolean,
   activity: 'typing' | 'recording' = 'typing'
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) return;
   const convId = makeConversationId(myUid, peerUid);
   const [participantA, participantB] = [myUid, peerUid].sort();
   const fieldName =
@@ -1381,6 +1389,16 @@ export async function sendEncryptedTextMessage(params: {
   if (!trimmed) return;
   if (trimmed.length > 8000) {
     throw new Error('Message exceeds maximum allowed length');
+  }
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestSendDirectMessage({
+      myUid: params.myUid,
+      peerUid: params.peer.uid,
+      text: trimmed,
+      replyTo: params.replyTo,
+      forwardedFrom: params.forwardedFrom,
+    });
+    return;
   }
 
   const convId = await ensureConversationDoc(
@@ -1452,6 +1470,10 @@ export async function editConversationMessage(params: {
   const trimmed = params.nextText.trim();
   if (!trimmed) throw new Error('Edited message cannot be empty');
   if (trimmed.length > 8000) throw new Error('Message exceeds maximum allowed length');
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestEditDirectMessage(params.messageId, trimmed);
+    return;
+  }
 
   const convId = makeConversationId(params.myUid, params.peer.uid);
   const myTag = params.myPublicKeyX || 'active';
@@ -1483,6 +1505,10 @@ export async function toggleConversationPin(params: {
   preview?: string;
 }): Promise<void> {
   const convId = makeConversationId(params.myUid, params.peerUid);
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestToggleConversationPin(convId, params.messageId, params.preview, params.myUid);
+    return;
+  }
   const convPath = `conversations/${convId}`;
   try {
     await updateDoc(doc(db, 'conversations', convId), {
@@ -1578,6 +1604,34 @@ export async function sendEncryptedAttachmentWithProgress({
   };
   onOptimisticStart(optimisticMessage);
 
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    const fakeSteps = [22, 54, 82, 100];
+    for (const pct of fakeSteps) {
+      if (signal?.aborted) {
+        onLocalError?.(messageId, 'Transfer cancelled');
+        throw new Error('Transfer cancelled');
+      }
+      await new Promise((r) => window.setTimeout(r, 90));
+      const shown = Math.round((pct / 100) * totalBytes);
+      onLocalProgress?.(messageId, pct, shown, Math.max(1024 * 1024, Math.round(totalBytes / 0.4)));
+    }
+    const localUrl = URL.createObjectURL(file);
+    const localIv = `guest_${attachmentId}`;
+    decryptedAttachmentCache.set(`${conversationId}:${messageId}:${localIv}`, localUrl);
+    guestUpsertDirectAttachmentMessage({
+      ...optimisticMessage,
+      attachment: {
+        ...optimisticMessage.attachment!,
+        bytesTransferred: totalBytes,
+        progress: 100,
+        status: 'complete',
+        fileUrl: localUrl,
+        attachmentIv: localIv,
+      },
+    });
+    return;
+  }
+
   realtimeClient.send('attachment:started', {
     attachmentId,
     messageId,
@@ -1593,23 +1647,25 @@ export async function sendEncryptedAttachmentWithProgress({
     createdAtMs: startedAt,
   });
 
-  const initPromise = fetch(getRelayHttpUrl('/api/attachments/init'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-    body: JSON.stringify({
-      attachmentId,
-      messageId,
-      conversationId,
-      senderId: myUid,
-      recipientId: peer.uid,
-      fileName: cleanName,
-      mimeType: cleanMime,
-      totalBytes,
-    }),
-  })
-    .then((r) => r.ok && (r.headers.get('content-type') || '').includes('application/json'))
-    .catch(() => false);
+  const initPromise = hasExternalRelay()
+    ? fetch(getRelayHttpUrl('/api/attachments/init'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          attachmentId,
+          messageId,
+          conversationId,
+          senderId: myUid,
+          recipientId: peer.uid,
+          fileName: cleanName,
+          mimeType: cleanMime,
+          totalBytes,
+        }),
+      })
+        .then((r) => r.ok && (r.headers.get('content-type') || '').includes('application/json'))
+        .catch(() => false)
+    : Promise.resolve(false);
 
   let msgDocCreated = false;
   let httpSessionReady = false;
@@ -1661,25 +1717,26 @@ export async function sendEncryptedAttachmentWithProgress({
     const encBytes = new Uint8Array(encryptedBuffer);
     const encTotal = encBytes.byteLength;
 
-    const persistToFirestoreChunks = encTotal <= 15 * 1024 * 1024;
+    const persistToFirestoreChunks = encTotal <= BLUEPRINT_LIMITS.ATTACHMENT_MAX_BYTES + 16384;
     const chunkSize = persistToFirestoreChunks
-      ? Math.min(420 * 1024, Math.max(4096, Math.ceil(encTotal / 4)))
+      ? Math.min(500 * 1024, Math.max(4096, Math.ceil(encTotal / 4)))
       : encTotal > 512 * 1024
-      ? 128 * 1024
+      ? 256 * 1024
       : Math.max(4096, Math.ceil(encTotal / 6));
     const totalChunks = Math.max(1, Math.ceil(encTotal / chunkSize));
 
     let httpUploadOk = httpSessionReady;
     const uploadStart = Date.now();
+    let completedChunks = 0;
+    const concurrency = httpUploadOk ? 1 : 4;
 
-    for (let idx = 0; idx < totalChunks; idx++) {
+    const uploadSingleChunk = async (idx: number) => {
       if (signal?.aborted) {
         throw new Error('Transfer cancelled');
       }
       const start = idx * chunkSize;
       const end = Math.min(encTotal, start + chunkSize);
       const slice = encBytes.slice(start, end);
-
       const tasks: Promise<void>[] = [];
 
       if (httpUploadOk) {
@@ -1721,11 +1778,12 @@ export async function sendEncryptedAttachmentWithProgress({
       await Promise.all(tasks);
 
       if (!httpUploadOk && !persistToFirestoreChunks) {
-        throw new Error('Unable to upload large attachment to relay storage.');
+        throw new Error('Attachment exceeds the 100 MB encrypted size limit.');
       }
 
+      completedChunks += 1;
       const elapsedSec = Math.max(0.05, (Date.now() - uploadStart) / 1000);
-      const ratio = end / Math.max(1, encTotal);
+      const ratio = Math.min(1, completedChunks / totalChunks);
       const shownBytes = Math.round(ratio * totalBytes);
       const speedBps = Math.round(shownBytes / elapsedSec);
       const pct = Math.min(99, Math.max(2, Math.round(ratio * 100)));
@@ -1741,6 +1799,14 @@ export async function sendEncryptedAttachmentWithProgress({
         progress: pct,
         speedBps,
       });
+    };
+
+    for (let baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
+      const batch: Promise<void>[] = [];
+      for (let offset = 0; offset < concurrency && baseIdx + offset < totalChunks; offset++) {
+        batch.push(uploadSingleChunk(baseIdx + offset));
+      }
+      await Promise.all(batch);
     }
 
     let completedFileUrl = 'firestore://chunks';
@@ -1864,6 +1930,10 @@ export async function getDecryptedAttachmentUrl(params: {
     }
   }
 
+  if (!encryptedBuf && (attachmentIv.startsWith('guest_') || (!auth.currentUser && isLocalGuestModeActive()))) {
+    throw new Error('FETCH_MISSING');
+  }
+
   if (!encryptedBuf) {
     const chunksSnap = await getDocs(
       collection(db, collectionRoot, conversationId, 'messages', messageId, 'chunks')
@@ -1916,6 +1986,9 @@ export async function createGroupOrCommunity(params: {
 }): Promise<GroupDoc> {
   const cleanName = params.name.trim().slice(0, BLUEPRINT_LIMITS.GROUP_NAME_MAX);
   if (!cleanName) throw new Error('Name is required');
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    return guestCreateGroup(params);
+  }
 
   const groupId = `${params.kind === 'community' ? 'comm' : 'grp'}_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
   const uniqueMembers = Array.from(new Set([params.ownerId, ...params.memberIds.filter(Boolean)])).slice(0, 250);
@@ -2028,6 +2101,27 @@ export async function updateGroupProfileDoc(
     }
   }
 
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestUpdateGroupProfile(group.id, {
+      name: cleanName,
+      description: (patch.description ?? group.description ?? '').trim().slice(0, BLUEPRINT_LIMITS.GROUP_DESC_MAX),
+      category: (patch.category ?? group.category ?? '').trim().slice(0, BLUEPRINT_LIMITS.GROUP_CATEGORY_MAX),
+      accentColor:
+        patch.accentColor && BLUEPRINT_LIMITS.ACCENT_COLOR_PATTERN.test(patch.accentColor)
+          ? patch.accentColor
+          : group.accentColor,
+      memberIds: nextMembers,
+      adminIds: nextAdmins,
+      isPublic: patch.isPublic ?? group.isPublic,
+      permissions: patch.permissions ?? group.permissions ?? DEFAULT_GROUP_PERMISSIONS,
+      slowModeSec: nextSlowMode,
+      restrictedMemberIds: nextRestricted,
+      bannedIds: nextBanned,
+      ...(patch.photoUrl !== undefined ? { photoUrl: patch.photoUrl || undefined } : {}),
+    });
+    return;
+  }
+
   try {
     await updateDoc(doc(db, 'groups', group.id), payload);
   } catch (error) {
@@ -2118,6 +2212,10 @@ export async function toggleGroupPin(params: {
   messageId: string | null;
   preview?: string;
 }): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestToggleGroupPin(params.groupId, params.messageId, params.preview, params.uid);
+    return;
+  }
   const path = `groups/${params.groupId}`;
   try {
     await updateDoc(doc(db, 'groups', params.groupId), {
@@ -2135,6 +2233,7 @@ export async function toggleGroupPin(params: {
 }
 
 export async function joinPublicCommunity(groupId: string, uid: string): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) return;
   try {
     await updateDoc(doc(db, 'groups', groupId), {
       memberIds: arrayUnion(uid),
@@ -2146,6 +2245,7 @@ export async function joinPublicCommunity(groupId: string, uid: string): Promise
 }
 
 export async function leaveGroupOrCommunity(groupId: string, uid: string): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) return;
   try {
     await updateDoc(doc(db, 'groups', groupId), {
       memberIds: arrayRemove(uid),
@@ -2166,6 +2266,16 @@ export async function sendGroupTextMessage(params: {
   const trimmed = params.text.trim();
   if (!trimmed) return;
   if (trimmed.length > 8000) throw new Error('Message exceeds maximum allowed length');
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestSendGroupMessage({
+      groupId: params.group.id,
+      sender: params.sender,
+      text: trimmed,
+      replyTo: params.replyTo,
+      forwardedFrom: params.forwardedFrom,
+    });
+    return;
+  }
 
   const aesKey = await importGroupSymmetricAesKey(params.group.groupKey);
   const { ciphertext, iv } = await encryptText(
@@ -2226,6 +2336,10 @@ export async function editGroupMessage(params: {
   const trimmed = params.nextText.trim();
   if (!trimmed) throw new Error('Edited message cannot be empty');
   if (trimmed.length > 8000) throw new Error('Message exceeds maximum allowed length');
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestEditGroupMessage(params.messageId, trimmed);
+    return;
+  }
 
   const aesKey = await importGroupSymmetricAesKey(params.group.groupKey);
   const { ciphertext, iv } = await encryptText(
@@ -2329,6 +2443,46 @@ export async function sendGroupAttachmentWithProgress(params: {
     },
   });
 
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    const fakeSteps = [22, 54, 82, 100];
+    for (const pct of fakeSteps) {
+      if (signal?.aborted) {
+        onLocalError?.(messageId, 'Transfer cancelled');
+        throw new Error('Transfer cancelled');
+      }
+      await new Promise((r) => window.setTimeout(r, 90));
+      const shown = Math.round((pct / 100) * totalBytes);
+      onLocalProgress?.(messageId, pct, shown, Math.max(1024 * 1024, Math.round(totalBytes / 0.4)));
+    }
+    const localUrl = URL.createObjectURL(file);
+    const localIv = `guest_${attachmentId}`;
+    decryptedAttachmentCache.set(`${group.id}:${messageId}:${localIv}`, localUrl);
+    guestUpsertGroupAttachmentMessage({
+      id: messageId,
+      groupId: group.id,
+      senderId: sender.uid,
+      senderName: sender.displayName,
+      senderAvatarUrl: sender.avatarUrl,
+      senderBadge: sender.verifiedBadge,
+      text: caption.trim(),
+      replyTo,
+      encrypted: true,
+      createdAtMs: startedAt,
+      attachment: {
+        id: attachmentId,
+        fileName: cleanName,
+        mimeType: cleanMime,
+        totalBytes,
+        bytesTransferred: totalBytes,
+        progress: 100,
+        status: 'complete',
+        fileUrl: localUrl,
+        attachmentIv: localIv,
+      },
+    });
+    return;
+  }
+
   if (recipientIds.length > 0) {
     realtimeClient.send('attachment:started', {
       attachmentId,
@@ -2347,7 +2501,7 @@ export async function sendGroupAttachmentWithProgress(params: {
   }
 
   const initPromise =
-    recipientIds.length > 0
+    recipientIds.length > 0 && hasExternalRelay()
       ? fetch(getRelayHttpUrl('/api/attachments/init'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2402,16 +2556,18 @@ export async function sendGroupAttachmentWithProgress(params: {
     const encBytes = new Uint8Array(encryptedBuffer);
     const encTotal = encBytes.byteLength;
 
-    const persistToFirestoreChunks = encTotal <= 15 * 1024 * 1024;
+    const persistToFirestoreChunks = encTotal <= BLUEPRINT_LIMITS.ATTACHMENT_MAX_BYTES + 16384;
     const chunkSize = persistToFirestoreChunks
-      ? Math.min(420 * 1024, Math.max(4096, Math.ceil(encTotal / 4)))
+      ? Math.min(500 * 1024, Math.max(4096, Math.ceil(encTotal / 4)))
       : Math.max(4096, Math.ceil(encTotal / 6));
     const totalChunks = Math.max(1, Math.ceil(encTotal / chunkSize));
 
     let httpUploadOk = httpSessionReady;
     const uploadStart = Date.now();
+    let completedChunks = 0;
+    const concurrency = httpUploadOk ? 1 : 4;
 
-    for (let idx = 0; idx < totalChunks; idx++) {
+    const uploadGroupChunk = async (idx: number) => {
       if (signal?.aborted) throw new Error('Transfer cancelled');
       const start = idx * chunkSize;
       const end = Math.min(encTotal, start + chunkSize);
@@ -2454,11 +2610,12 @@ export async function sendGroupAttachmentWithProgress(params: {
       await Promise.all(tasks);
 
       if (!httpUploadOk && !persistToFirestoreChunks) {
-        throw new Error('Files over 15 MB require an active Relay server (VITE_RELAY_URL).');
+        throw new Error('Attachment exceeds the 100 MB encrypted size limit.');
       }
 
+      completedChunks += 1;
       const elapsedSec = Math.max(0.05, (Date.now() - uploadStart) / 1000);
-      const ratio = end / Math.max(1, encTotal);
+      const ratio = Math.min(1, completedChunks / totalChunks);
       const shownBytes = Math.round(ratio * totalBytes);
       const speedBps = Math.round(shownBytes / elapsedSec);
       const pct = Math.min(99, Math.max(2, Math.round(ratio * 100)));
@@ -2476,6 +2633,14 @@ export async function sendGroupAttachmentWithProgress(params: {
           speedBps,
         });
       }
+    };
+
+    for (let baseIdx = 0; baseIdx < totalChunks; baseIdx += concurrency) {
+      const batch: Promise<void>[] = [];
+      for (let offset = 0; offset < concurrency && baseIdx + offset < totalChunks; offset++) {
+        batch.push(uploadGroupChunk(baseIdx + offset));
+      }
+      await Promise.all(batch);
     }
 
     let completedFileUrl = 'firestore://chunks';
@@ -2848,6 +3013,9 @@ export async function createStatusUpdateDoc(params: {
 }): Promise<StatusUpdateDoc> {
   const cleanText = params.text.trim().slice(0, 280);
   if (!cleanText) throw new Error('Status text cannot be empty');
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    return guestCreateStatus({ author: params.author, text: cleanText, bgColor: params.bgColor });
+  }
   const statusId = `st_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
   const bgColor = /^#[0-9A-Fa-f]{6}$/.test(params.bgColor) ? params.bgColor : '#1DAB61';
   const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
@@ -2892,6 +3060,10 @@ export async function createStatusUpdateDoc(params: {
 }
 
 export async function deleteStatusUpdateDoc(statusId: string): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestDeleteStatus(statusId);
+    return;
+  }
   const path = `statuses/${statusId}`;
   try {
     await deleteDoc(doc(db, 'statuses', statusId));
@@ -2905,6 +3077,10 @@ export async function deleteConversationMessage(
   messageId: string,
   updatedLastPreview?: string
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestDeleteDirectMessage(messageId);
+    return;
+  }
   const msgPath = `conversations/${conversationId}/messages/${messageId}`;
   try {
     const chunksSnap = await getDocs(
@@ -2930,6 +3106,10 @@ export async function deleteGroupMessage(
   messageId: string,
   updatedLastPreview?: string
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestDeleteGroupMessage(messageId);
+    return;
+  }
   const msgPath = `groups/${groupId}/messages/${messageId}`;
   try {
     const chunksSnap = await getDocs(
@@ -2957,6 +3137,10 @@ export async function toggleConversationMessageReaction(
   emoji: string,
   currentEmoji?: string
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestToggleDirectReaction(messageId, uid, emoji);
+    return;
+  }
   const msgPath = `conversations/${conversationId}/messages/${messageId}`;
   const cleanEmoji = emoji.trim().slice(0, 32);
   if (!cleanEmoji) return;
@@ -2976,6 +3160,10 @@ export async function toggleGroupMessageReaction(
   emoji: string,
   currentEmoji?: string
 ): Promise<void> {
+  if (!auth.currentUser && isLocalGuestModeActive()) {
+    guestToggleGroupReaction(messageId, uid, emoji);
+    return;
+  }
   const msgPath = `groups/${groupId}/messages/${messageId}`;
   const cleanEmoji = emoji.trim().slice(0, 32);
   if (!cleanEmoji) return;

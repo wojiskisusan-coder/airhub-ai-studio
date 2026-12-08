@@ -6,7 +6,7 @@ import React, {
   useRef,
 } from 'react';
 import { GifItem } from '../lib/gifLibrary';
-import { emojiToApplePngUrl, splitTextWithEmojis } from '../lib/iosEmoji';
+import { emojiToAnimatedWebpUrl, emojiToApplePngUrl, splitTextWithEmojis } from '../lib/iosEmoji';
 
 export interface RichEmojiComposerHandle {
   focus: () => void;
@@ -85,20 +85,23 @@ function extractImageFileFromDataTransfer(
 function createAppleEmojiElement(emoji: string): HTMLImageElement {
   const img = document.createElement('img');
   img.setAttribute('data-emoji', emoji);
-  img.src = emojiToApplePngUrl(emoji, false);
+  img.src = emojiToAnimatedWebpUrl(emoji);
   img.alt = emoji;
   img.draggable = false;
   img.referrerPolicy = 'no-referrer';
   img.className =
-    'inline-block w-[1.28em] h-[1.28em] align-[-0.24em] mx-[1px] object-contain select-none pointer-events-none';
+    'inline-block w-[1.3em] h-[1.3em] align-[-0.24em] mx-[1px] object-contain select-none pointer-events-none';
 
   let stage = 0;
   img.onerror = () => {
     if (stage === 0) {
       stage = 1;
-      img.src = emojiToApplePngUrl(emoji, true);
+      img.src = emojiToApplePngUrl(emoji, false);
     } else if (stage === 1) {
       stage = 2;
+      img.src = emojiToApplePngUrl(emoji, true);
+    } else if (stage === 2) {
+      stage = 3;
       const fallbackSpan = document.createElement('span');
       fallbackSpan.setAttribute('data-emoji', emoji);
       fallbackSpan.setAttribute('contenteditable', 'false');

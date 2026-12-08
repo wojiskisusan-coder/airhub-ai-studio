@@ -7,18 +7,21 @@ import {
   Flag,
   Hash,
   Lightbulb,
-  Loader2,
   MapPin,
   PawPrint,
-  Search,
   Smile,
-  Sparkles,
   User,
   X,
 } from 'lucide-react';
 import emojiGroupsRaw from 'unicode-emoji-json/data-by-group.json';
 import { GIF_CATEGORIES, GifItem, searchGifs } from '../lib/gifLibrary';
-import { emojiToApplePngUrl } from '../lib/iosEmoji';
+import { emojiToAnimatedWebpUrl, emojiToApplePngUrl } from '../lib/iosEmoji';
+import {
+  AnimatedSearchPulseIcon,
+  AnimatedSmileSparkIcon,
+  AnimatedSparklesIcon,
+} from './ui/AnimatedIcons';
+import { ShimmerBlock } from './ui/Shimmer';
 
 interface EmojiEntryRaw {
   emoji: string;
@@ -76,23 +79,27 @@ function applySkinTone(emoji: string, supported: boolean, tone: string): string 
 }
 
 const IosEmojiGlyph: React.FC<{ emoji: string; label: string }> = ({ emoji, label }) => {
-  const [stage, setStage] = useState<0 | 1 | 2>(0);
-  if (stage === 2) {
+  const [stage, setStage] = useState<0 | 1 | 2 | 3>(0);
+  if (stage === 3) {
     return (
       <span className="text-[23px] leading-none select-none" aria-label={label}>
         {emoji}
       </span>
     );
   }
+  const src =
+    stage === 0
+      ? emojiToAnimatedWebpUrl(emoji)
+      : emojiToApplePngUrl(emoji, stage === 2);
   return (
     <img
-      src={emojiToApplePngUrl(emoji, stage === 1)}
+      src={src}
       alt={emoji}
       loading="lazy"
       draggable={false}
       referrerPolicy="no-referrer"
-      onError={() => setStage((s) => (s === 0 ? 1 : 2))}
-      className="w-7 h-7 object-contain select-none pointer-events-none"
+      onError={() => setStage((s) => (s === 0 ? 1 : s === 1 ? 2 : 3))}
+      className="w-7 h-7 object-contain select-none pointer-events-none transition-transform duration-150 group-hover/em:scale-125"
     />
   );
 };
@@ -227,7 +234,7 @@ export const ExpressionTray: React.FC<ExpressionTrayProps> = ({
       {/* Top Search & Utility Header */}
       <div className="px-3 pt-2.5 pb-2 border-b border-border/70 flex items-center gap-2 shrink-0">
         <div className="relative flex-1 min-w-0">
-          <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <AnimatedSearchPulseIcon className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={mode === 'emoji' ? emojiSearch : gifQuery}
@@ -238,7 +245,7 @@ export const ExpressionTray: React.FC<ExpressionTrayProps> = ({
             }
             placeholder={
               mode === 'emoji'
-                ? 'Search iOS emojis…'
+                ? 'Search animated emojis…'
                 : 'Search thousands of GIFs (funny, dance, wow…)'
             }
             className="w-full h-9 pl-9 pr-8 rounded-full bg-secondary/80 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
@@ -365,22 +372,25 @@ export const ExpressionTray: React.FC<ExpressionTrayProps> = ({
           ) : (
             <div className="grid grid-cols-7 sm:grid-cols-9 md:grid-cols-10 gap-1">
               {displayedEmojis.map((item) => (
-                <button
+                <motion.button
                   key={item.key}
                   type="button"
                   title={item.name}
+                  whileHover={{ scale: 1.14, y: -1 }}
+                  whileTap={{ scale: 0.86 }}
                   onClick={() => handlePickEmoji(item.char)}
-                  className="h-10 rounded-xl hover:bg-secondary/80 active:scale-90 transition-transform grid place-items-center cursor-pointer"
+                  className="group/em h-10 rounded-xl hover:bg-secondary/85 grid place-items-center cursor-pointer"
                 >
                   <IosEmojiGlyph emoji={item.char} label={item.name} />
-                </button>
+                </motion.button>
               ))}
             </div>
           )
         ) : gifLoading ? (
-          <div className="h-full flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-            <Loader2 className="w-5 h-5 animate-spin text-primary" />
-            <span>Searching animated GIFs…</span>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {['h-28', 'h-32', 'h-24', 'h-32', 'h-28', 'h-28'].map((hClass, i) => (
+              <ShimmerBlock key={i} className={`w-full ${hClass} rounded-xl`} />
+            ))}
           </div>
         ) : gifItems.length === 0 ? (
           <div className="h-full grid place-items-center text-xs text-muted-foreground">
@@ -423,7 +433,7 @@ export const ExpressionTray: React.FC<ExpressionTrayProps> = ({
               : 'text-muted-foreground hover:text-foreground'
           }`}
         >
-          <Smile className="w-3.5 h-3.5 text-primary" />
+          <AnimatedSmileSparkIcon className="w-3.5 h-3.5 text-primary" active={mode === 'emoji'} />
           <span>Emoji</span>
         </button>
 
@@ -436,7 +446,7 @@ export const ExpressionTray: React.FC<ExpressionTrayProps> = ({
               : 'text-muted-foreground hover:text-foreground'
           }`}
         >
-          <Sparkles className="w-3.5 h-3.5 text-primary" />
+          <AnimatedSparklesIcon className="w-3.5 h-3.5 text-primary" />
           <span>GIF</span>
         </button>
       </div>

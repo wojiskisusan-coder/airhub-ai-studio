@@ -16,6 +16,18 @@ export function emojiToApplePngUrl(emoji: string, stripFe0f = false): string {
   return `https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64/${codes.join('-')}.png`;
 }
 
+/**
+ * Maps any Unicode emoji grapheme cluster to Google Noto Animated Emoji WebP
+ * (with automatic fallback to Apple Color Emoji PNG & native glyph when unavailable).
+ */
+export function emojiToAnimatedWebpUrl(emoji: string): string {
+  const codes = Array.from(emoji)
+    .map((ch) => ch.codePointAt(0)?.toString(16).toLowerCase())
+    .filter((hex): hex is string => Boolean(hex) && hex !== 'fe0f');
+  if (codes.length === 0) return '';
+  return `https://fonts.gstatic.com/s/e/notoemoji/latest/${codes.join('_')}/512.webp`;
+}
+
 const KEYCAP_RE = /^[#*0-9]\uFE0F?\u20E3$/;
 const REGIONAL_FLAG_RE = /^[\u{1F1E6}-\u{1F1FF}]{2}$/u;
 const PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;

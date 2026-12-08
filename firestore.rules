@@ -217,8 +217,8 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'messageId', 'index', 'dataBase64', 'createdAt'])
         && data.id is string && data.id == chunkId && isValidId(data.id)
         && data.messageId is string && data.messageId == messageId && isValidId(data.messageId)
-        && data.index is int && data.index >= 0 && data.index <= 200
-        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 700000
+        && data.index is int && data.index >= 0 && data.index <= 250
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 720000
         && data.createdAt is timestamp;
     }
 
@@ -418,6 +418,8 @@ service cloud.firestore {
             (!('verifiedBadge' in incoming()) || incoming().verifiedBadge == 'none')
             && !('badgePerks' in incoming())
             && !('badgeGrantedBy' in incoming())
+            && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false)
+            && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
           )
         );
 
@@ -429,10 +431,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (request.auth.uid == userId
+            && (!('accountStatus' in existing()) || existing().accountStatus != 'suspended' || incoming().accountStatus == 'suspended')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'handle', 'accountType', 'role', 'company', 'industry',
               'skills', 'website', 'openToCollab', 'location', 'bio', 'availability',
-              'avatarUrl', 'accentColor', 'isGuest', 'guestExpiresAtMs', 'phoneVerified',
+              'avatarUrl', 'accentColor', 'isGuest', 'guestExpiresAtMs',
               'phoneVerificationRequested',
               'accountStatus', 'publicKeyJwk', 'publicKeyHistory', 'updatedAt'
             ]))
@@ -462,22 +465,44 @@ service cloud.firestore {
           && docId == 'settings'
           && request.auth.uid == userId
           && isValidUserPrivateAccount(incoming(), userId)
-          && incoming().updatedAt == request.time;
+          && incoming().updatedAt == request.time
+          && (
+            isSuperAdmin()
+            || (
+              !('phoneVerifiedAtMs' in incoming())
+              && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
+            )
+          );
 
         allow update: if isSignedIn()
           && isValidId(userId)
           && isValidId(docId)
           && docId == 'settings'
-          && (request.auth.uid == userId || isSuperAdmin())
           && isValidUserPrivateAccount(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'email', 'phoneNumber', 'phoneVerifiedAtMs', 'phoneDeadlineAtMs',
-            'phoneVerificationRequested',
-            'accountStatus', 'suspendedAtMs', 'suspensionEmailSentAtMs',
-            'relayOnlyMode', 'autoReconnect', 'chatTheme', 'e2eeSyncedKey', 'e2eeKeyHistory', 'updatedAt'
-          ]);
+          && (
+            (request.auth.uid == userId
+              && (!('accountStatus' in existing()) || existing().accountStatus != 'suspended' || incoming().accountStatus == 'suspended')
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'email', 'phoneNumber', 'phoneDeadlineAtMs',
+                'phoneVerificationRequested',
+                'accountStatus', 'suspendedAtMs', 'suspensionEmailSentAtMs',
+                'relayOnlyMode', 'autoReconnect', 'chatTheme', 'e2eeSyncedKey', 'e2eeKeyHistory', 'updatedAt'
+              ]))
+            || (isSuperAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'phoneNumber', 'phoneVerifiedAtMs', 'phoneVerificationRequested', 'accountStatus', 'updatedAt'
+              ]))
+            || (isSuperAdmin()
+              && request.auth.uid == userId
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'email', 'phoneNumber', 'phoneVerifiedAtMs', 'phoneDeadlineAtMs',
+                'phoneVerificationRequested',
+                'accountStatus', 'suspendedAtMs', 'suspensionEmailSentAtMs',
+                'relayOnlyMode', 'autoReconnect', 'chatTheme', 'e2eeSyncedKey', 'e2eeKeyHistory', 'updatedAt'
+              ]))
+          );
       }
 
       // Per-contact phone visibility grants (owner controls which peer UID can see their phone)
@@ -550,6 +575,9 @@ service cloud.firestore {
           ? conversationId == incoming().participantA + '__' + incoming().participantB
           : conversationId == incoming().participantB + '__' + incoming().participantA)
         && (request.auth.uid == incoming().participantA || request.auth.uid == incoming().participantB)
+        && (!('requestStatus' in incoming()) || incoming().requestStatus == 'pending')
+        && (!('requesterId' in incoming()) || incoming().requesterId == request.auth.uid)
+        && (!('messageCount' in incoming()) || incoming().messageCount <= 1)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -565,8 +593,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'messageCount', 'updatedAt'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'messageCount', 'requestStatus', 'acceptedAtMs', 'updatedAt'])
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'messageCount', 'updatedAt'])
+            && (!('requestStatus' in existing()) || existing().requestStatus == 'accepted' || !isGuestAuth())
+            && (!('requestStatus' in existing()) || existing().requestStatus != 'declined'))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'messageCount', 'requestStatus', 'acceptedAtMs', 'updatedAt'])
+            && (!('requestStatus' in existing()) || existing().requestStatus != 'declined')
+            && incoming().requestStatus == 'accepted'
+            && (('recipientId' in existing() && request.auth.uid == existing().recipientId)
+              || ('messageCount' in incoming() && incoming().messageCount >= 2 && !isGuestAuth())))
           || incoming().diff(existing()).affectedKeys().hasOnly(['pinnedMessageId', 'pinnedPreview', 'pinnedByUid', 'updatedAt'])
           || (request.auth.uid == existing().participantA
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'typingAUntil', 'recordingAUntil', 'updatedAt']))
@@ -574,6 +608,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessagePreview', 'typingBUntil', 'recordingBUntil', 'updatedAt']))
           || ('recipientId' in existing()
             && request.auth.uid == existing().recipientId
+            && incoming().requestStatus in ['accepted', 'declined']
             && incoming().diff(existing()).affectedKeys().hasOnly(['requestStatus', 'acceptedAtMs', 'lastMessagePreview', 'updatedAt']))
           || ('requesterId' in existing()
             && request.auth.uid == existing().requesterId

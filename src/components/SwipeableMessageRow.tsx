@@ -157,7 +157,7 @@ export const SwipeableMessageRow: React.FC<SwipeableMessageRowProps> = ({
       )}
 
       <div
-        className="w-full max-w-full min-w-0"
+        className={`w-full max-w-full min-w-0 flex flex-col ${mine ? 'items-end' : 'items-start'}`}
         style={{
           transform: offsetX !== 0 ? `translate3d(${offsetX}px, 0, 0)` : undefined,
           transition: dragging ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',

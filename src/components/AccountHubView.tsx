@@ -7,14 +7,9 @@ import {
   Copy,
   KeyRound,
   LogOut,
-  Moon,
   Palette,
   Phone,
-  QrCode,
   RefreshCw,
-  ShieldCheck,
-  Sliders,
-  Sun,
   UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -30,6 +25,12 @@ import { getAppBuildId } from '../lib/pwaUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge, VerifiedSealSvg } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
+import {
+  AnimatedQrMatrixIcon,
+  AnimatedSettingsGearIcon,
+  AnimatedShieldLockIcon,
+  AnimatedThemeOrbIcon,
+} from './ui/AnimatedIcons';
 import { Button } from './ui/button';
 
 interface AccountHubViewProps {
@@ -88,10 +89,10 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
             <button
               type="button"
               onClick={onOpenQr}
-              className="w-10 h-10 rounded-full bg-card/90 border border-border shadow-sm grid place-items-center text-foreground hover:bg-card cursor-pointer"
+              className="w-10 h-10 rounded-full bg-card/90 backdrop-blur-md border border-border shadow-sm grid place-items-center text-foreground hover:bg-card cursor-pointer"
               title="Show QR Code"
             >
-              <QrCode className="w-4 h-4" />
+              <AnimatedQrMatrixIcon className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -155,9 +156,9 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
 
         <div className="px-4 mt-6 space-y-3">
           {/* Protect / E2EE Key Sync Card */}
-          <div className="rounded-2xl bg-card border border-border p-4 flex items-start gap-3">
+          <div className="rounded-2xl bg-card border border-border p-4 flex items-start gap-3 shadow-xs">
             <div className="w-10 h-10 rounded-full bg-accent text-accent-foreground grid place-items-center shrink-0">
-              <ShieldCheck className="w-5 h-5" />
+              <AnimatedShieldLockIcon className="w-5 h-5" active />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
@@ -289,11 +290,7 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
               onClick={onToggleColorMode}
               className="w-full min-h-[58px] px-4 py-3 flex items-center gap-3.5 hover:bg-secondary/60 text-left transition-colors cursor-pointer"
             >
-              {colorMode === 'dark' ? (
-                <Moon className="w-5 h-5 text-primary shrink-0" />
-              ) : (
-                <Sun className="w-5 h-5 text-primary shrink-0" />
-              )}
+              <AnimatedThemeOrbIcon className="w-5 h-5 text-primary shrink-0" isDark={colorMode === 'dark'} />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold">Theme Mode</p>
                 <p className="text-xs text-muted-foreground">
@@ -323,7 +320,7 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
               onClick={onOpenQr}
               className="w-full min-h-[58px] px-4 py-3 flex items-center gap-3.5 hover:bg-secondary/60 text-left transition-colors cursor-pointer"
             >
-              <QrCode className="w-5 h-5 text-primary shrink-0" />
+              <AnimatedQrMatrixIcon className="w-5 h-5 text-primary shrink-0" />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold">Share Profile QR Code</p>
                 <p className="text-xs text-muted-foreground">
@@ -414,7 +411,7 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
                 className="h-9 rounded-full"
                 onClick={onOpenSettings}
               >
-                <Sliders className="w-3.5 h-3.5" />
+                <AnimatedSettingsGearIcon className="w-4 h-4" />
               </Button>
             </div>
           </div>

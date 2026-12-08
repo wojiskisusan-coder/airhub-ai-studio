@@ -2,13 +2,9 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCheck,
   FileText,
-  Globe,
   Image as ImageIcon,
-  Lock,
   Mic,
   Pin,
-  Plus,
-  Search,
   Users,
   X,
 } from 'lucide-react';
@@ -23,6 +19,13 @@ import { formatMessagePreviewText } from '../lib/gifLibrary';
 import { RichEmojiText } from './RichEmojiText';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
+import {
+  AnimatedGlobeIcon,
+  AnimatedMicWaveIcon,
+  AnimatedPlusFabIcon,
+  AnimatedSearchPulseIcon,
+  AnimatedShieldLockIcon,
+} from './ui/AnimatedIcons';
 
 interface ChatListProps {
   me: UserPublicProfile;
@@ -241,13 +244,13 @@ export const ChatList: React.FC<ChatListProps> = ({
       {/* Search Pill & Filter Chips */}
       <div className="px-3 pt-2.5 pb-2 space-y-2.5 shrink-0">
         <div className="relative flex items-center">
-          <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 pointer-events-none" />
+          <AnimatedSearchPulseIcon className="w-4 h-4 text-muted-foreground absolute left-3.5 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search or start a new chat"
-            className="w-full h-10 rounded-full bg-secondary/90 pl-10 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/50 transition-shadow"
+            className="w-full h-10 rounded-full airhub-composer-pill pl-10 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/50 transition-shadow"
           />
           {searchQuery && (
             <button
@@ -308,7 +311,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                 onClick={onCreateGroup}
                 className="text-xs font-semibold text-primary hover:underline flex items-center gap-0.5 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> New
+                <AnimatedPlusFabIcon className="w-3.5 h-3.5" /> New
               </button>
             </div>
 
@@ -359,9 +362,9 @@ export const ChatList: React.FC<ChatListProps> = ({
                     <div className="flex items-center justify-between gap-2 mt-0.5">
                       <div className="text-[13px] text-muted-foreground flex items-center gap-1 truncate">
                         {g.isPublic ? (
-                          <Globe className="w-3.5 h-3.5 text-primary shrink-0" />
+                          <AnimatedGlobeIcon className="w-3.5 h-3.5 text-primary shrink-0" />
                         ) : (
-                          <Lock className="w-3 h-3 shrink-0" />
+                          <AnimatedShieldLockIcon className="w-3 h-3 shrink-0" />
                         )}
                         <span className="truncate">
                           <RichEmojiText
@@ -529,7 +532,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                             }`}
                           >
                             {activity === 'recording' && (
-                              <Mic className="w-3.5 h-3.5 text-primary animate-pulse shrink-0" />
+                              <AnimatedMicWaveIcon className="w-3.5 h-3.5 text-primary shrink-0" recording />
                             )}
                             {!isTyping && sentByMe && (
                               <CheckCheck className="w-3.5 h-3.5 read-tick shrink-0" />

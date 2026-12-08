@@ -177,15 +177,15 @@ export default async function handler(req, res) {
             <h2 style="margin: 0 0 12px; font-size: 20px;">Your AirHub account is suspended</h2>
             <p style="margin: 0 0 12px; font-size: 14px; line-height: 1.6;">Hi ${displayName.replace(/[<>&"']/g, '')},</p>
             <p style="margin: 0 0 12px; font-size: 14px; line-height: 1.6;">
-              To prevent automated spam and protect verified members, all AirHub accounts must verify a phone number via OTP within 3 days of creation.
+              To prevent automated spam and protect verified members, all AirHub accounts must submit a mobile number for Super Admin approval within 3 days of creation.
             </p>
             <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6;">
-              Because your account did not verify a phone number within 3 days, messaging and calling have been temporarily suspended. Sign in to AirHub and complete phone OTP verification at any time to restore full access immediately.
+              Because your account did not verify a phone number within 3 days, messaging and calling have been temporarily suspended. Sign in to AirHub and submit your mobile number for administrator approval to restore full access.
             </p>
             <p style="margin: 0; font-size: 12px; color: #64748b;">AirHub Account Security</p>
           </div>
         `,
-        text: `Hi ${displayName},\n\nYour AirHub account has been temporarily suspended because no phone number was verified within 3 days.\n\nSign in to AirHub and verify your phone number via OTP to restore full messaging and calling access immediately.\n\nAirHub Account Security`,
+        text: `Hi ${displayName},\n\nYour AirHub account has been temporarily suspended because no mobile number was approved within 3 days.\n\nSign in to AirHub and submit your mobile number for Super Admin approval to restore full messaging and calling access.\n\nAirHub Account Security`,
       }),
     });
 

@@ -308,7 +308,7 @@ export const ContactInfoDrawer: React.FC<ContactInfoDrawerProps> = ({
                         onClick={onOpenPhoneVerify}
                         className="font-semibold text-primary hover:underline shrink-0 cursor-pointer"
                       >
-                        Verify OTP
+                        Add Number
                       </button>
                     )}
                   </div>

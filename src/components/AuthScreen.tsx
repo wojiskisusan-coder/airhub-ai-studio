@@ -4,10 +4,8 @@ import {
   Briefcase,
   Building2,
   Loader2,
-  Lock,
   LogOut,
   Plus,
-  Sparkles,
   Upload,
   User as UserIcon,
   UserPlus,
@@ -30,11 +28,12 @@ import { Label } from './ui/label';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedSealSvg } from './VerifiedBadge';
+import { AnimatedShieldLockIcon, AnimatedSparklesIcon } from './ui/AnimatedIcons';
 
 interface AuthScreenProps {
   firebaseUser: User | null;
   onGoogleSignIn: () => Promise<void>;
-  onGuestSignIn: () => Promise<void>;
+  onGuestSignIn: (guestName?: string) => Promise<void>;
   onSignOut: () => Promise<void>;
   onProfileCreated: (privateKey: CryptoKey) => void;
   authError: string | null;
@@ -80,6 +79,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(firebaseUser?.photoURL || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [guestNickname, setGuestNickname] = useState('');
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -185,27 +185,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <motion.div
           initial={{ opacity: 0, y: 16, scale: 0.985 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
           className="w-full max-w-md"
         >
-          <Card className="w-full p-8 bg-card/95 backdrop-blur-md border border-border shadow-2xl">
-            <div className="flex items-center gap-3 mb-1">
-              <AirHubLogo className="w-11 h-11 rounded-2xl shadow-lg shadow-primary/20 shrink-0" />
-              <h1 className="text-3xl font-bold tracking-tight">
-                Air<span className="text-primary">Hub</span>
-              </h1>
+          <Card className="w-full p-7 sm:p-8 bg-card/90 backdrop-blur-xl border border-border/80 shadow-2xl rounded-3xl">
+            <div className="flex items-center gap-3.5 mb-1.5">
+              <motion.div whileHover={{ scale: 1.06, rotate: -3 }} className="shrink-0">
+                <AirHubLogo className="w-12 h-12 rounded-2xl shadow-lg shadow-primary/25" />
+              </motion.div>
+              <div>
+                <h1 className="text-3xl font-bold tracking-tight leading-none">
+                  Air<span className="text-primary">Hub</span>
+                </h1>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Encrypted personal &amp; hybrid communication
+                </p>
+              </div>
             </div>
-          <p className="text-sm text-muted-foreground mb-6">
-            Encrypted personal &amp; hybrid professional communication.
-          </p>
 
-          <div className="rounded-2xl bg-secondary/50 border border-border p-4 text-xs text-muted-foreground space-y-2 mb-6">
+          <div className="rounded-2xl bg-secondary/55 border border-border/80 p-4 text-xs text-muted-foreground space-y-2 my-5">
             <p className="text-foreground font-semibold flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-primary" />
-              Zero-trust E2EE + Multi-Device Sync
+              <AnimatedSparklesIcon className="w-4 h-4 text-primary shrink-0" />
+              <span>Zero-trust E2EE + Up to 100 MB Encrypted Files</span>
             </p>
-            <p>
-              Sign in with Google to set up a Personal or Hybrid Professional profile, join Communities, and start multi-device encrypted calls.
+            <p className="leading-relaxed">
+              Sign in with Google for synced cloud identity &amp; multi-device calls, or launch Instant Guest Mode in 1 tap with zero setup.
             </p>
           </div>
 
@@ -221,10 +225,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           )}
 
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <Button
               variant="outline"
-              className="google-signin-button w-full min-h-[46px]"
+              className="google-signin-button w-full min-h-[46px] rounded-2xl"
               disabled={signingIn}
               onClick={() => void onGoogleSignIn()}
             >
@@ -253,19 +257,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <span>{signingIn ? 'Signing in…' : 'Continue with Google'}</span>
             </Button>
 
-            <Button
-              type="button"
-              variant="secondary"
-              className="w-full min-h-[46px] font-semibold"
-              disabled={signingIn}
-              onClick={() => void onGuestSignIn()}
-            >
-              <UserIcon className="w-4 h-4 text-primary" />
-              <span>Continue as Guest (2-hour session)</span>
-            </Button>
+            <div className="rounded-2xl bg-secondary/45 border border-border/70 p-2.5 space-y-2">
+              <div className="flex items-center gap-2">
+                <Input
+                  type="text"
+                  maxLength={BLUEPRINT_LIMITS.DISPLAY_NAME_MAX}
+                  value={guestNickname}
+                  onChange={(e) => setGuestNickname(e.target.value)}
+                  placeholder="Optional guest name (e.g. Alex)"
+                  className="h-9 rounded-xl bg-background/80 text-xs"
+                />
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-full min-h-[44px] rounded-xl font-semibold bg-primary/12 hover:bg-primary/20 text-foreground border border-primary/25"
+                disabled={signingIn}
+                onClick={() => void onGuestSignIn(guestNickname)}
+              >
+                <UserIcon className="w-4 h-4 text-primary" />
+                <span>Continue as Guest · Instant 1-Tap</span>
+              </Button>
+            </div>
           </div>
-          <p className="mt-2.5 text-[11px] text-center text-muted-foreground leading-relaxed">
-            No email or phone needed for Guest access · Connect by UID or @handle once accepted.
+          <p className="mt-3 text-[11px] text-center text-muted-foreground leading-relaxed flex items-center justify-center gap-1.5">
+            <AnimatedShieldLockIcon className="w-3.5 h-3.5 text-primary shrink-0" active />
+            <span>Pre-approved 2-hour Guest access · No phone or Firebase setup needed</span>
           </p>
           <div className="mt-3 flex justify-center">
             <PWAInstallButton />

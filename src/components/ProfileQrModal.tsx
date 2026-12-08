@@ -43,7 +43,7 @@ export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({
 
   const shareUrl = useMemo(() => {
     const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://air-hub-chats.vercel.app';
+      typeof window !== 'undefined' ? window.location.origin : 'https://air-hub-chat.vercel.app';
     const cleanHandle = currentUser.handle.replace(/^@/, '');
     return `${origin}/?u=${encodeURIComponent(cleanHandle || currentUser.uid)}`;
   }, [currentUser.handle, currentUser.uid]);
@@ -51,7 +51,7 @@ export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({
   // Compact payload keeps QR matrix clean, high-contrast, and effortless to scan
   const qrPayload = useMemo(() => {
     const cleanHandle = currentUser.handle.replace(/^@/, '');
-    const candidate = `https://air-hub-chats.vercel.app/?u=${cleanHandle}`;
+    const candidate = `https://air-hub-chat.vercel.app/?u=${cleanHandle}`;
     return candidate.length <= 78 ? candidate : `airhub:${currentUser.uid}`;
   }, [currentUser.handle, currentUser.uid]);
 
@@ -270,7 +270,7 @@ export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({
               <Input
                 value={connectQuery}
                 onChange={(e) => setConnectQuery(e.target.value)}
-                placeholder="@handle, name, or https://air-hub-chats.vercel.app/?u=…"
+                placeholder="@handle, name, or https://air-hub-chat.vercel.app/?u=…"
                 className="h-11 rounded-xl bg-background"
                 autoFocus
               />

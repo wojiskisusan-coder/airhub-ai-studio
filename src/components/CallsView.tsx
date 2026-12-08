@@ -152,7 +152,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
 
   const handleScheduleLink = async () => {
     const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://air-hub-chats.vercel.app';
+      typeof window !== 'undefined' ? window.location.origin : 'https://air-hub-chat.vercel.app';
     const invite = `${origin}/?u=${encodeURIComponent(currentUser.handle.replace(/^@/, ''))}`;
     try {
       await navigator.clipboard.writeText(invite);

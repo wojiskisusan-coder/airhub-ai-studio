@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
+  linkWithPopup,
   onAuthStateChanged,
   signInAnonymously,
   signInWithPopup,
@@ -19,19 +20,8 @@ import {
 import {
   ArrowLeft,
   Bell,
-  CircleDot,
-  Globe,
-  Lock,
-  MessageCircle,
-  Moon,
   MoreVertical,
-  Phone,
   PhoneMissed,
-  Plus,
-  QrCode,
-  Search,
-  Settings,
-  Sun,
   UserCircle2,
   Users,
   X,
@@ -56,6 +46,7 @@ import {
   googleProvider,
   handleFirestoreError,
   makeConversationId,
+  normalizeHandle,
   OperationType,
   testConnection,
 } from './lib/firebase';
@@ -88,22 +79,32 @@ import {
   backfillPhoneDeadlineIfMissing,
   CALL_RING_TIMEOUT_MS,
   clearDecryptedAttachmentCache,
+  createUserAccountDocs,
   declineCallById,
   decodeEncryptedEnvelope,
   expireStaleRingingCall,
   fetchServerPrivateSettings,
+  grantPhoneShare,
   grantUserVerifiedBadge,
   isCallSessionExpired,
   isSuperAdminEmail,
   leaveMultiCallSessionDoc,
   markAccountSuspendedAndNotifyEmail,
   realtimeClient,
-  recordPhoneVerifiedSuccess,
+  respondToConversationRequest,
+  revokePhoneShare,
   startCallSessionDoc,
   syncMissedStateFromServer,
   updateUserChatTheme,
   updateUserProfileDocs,
+  upgradeGuestProfileToStandard,
 } from './lib/realtimeClient';
+import {
+  clearLocalGuestSession,
+  createLocalGuestSession,
+  LocalGuestWorkspaceState,
+  subscribeLocalGuestState,
+} from './lib/guestSession';
 import {
   cleanupPushTokensOnSignOut,
   syncPushSubscription,
@@ -160,6 +161,24 @@ import { VerifiedBadge, VerifiedSealSvg } from './components/VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './components/ui/avatar';
 import { Button } from './components/ui/button';
 import { Toaster } from './components/ui/sonner';
+import {
+  AppShellShimmer,
+  ChatThreadShimmer,
+  FeedListShimmer,
+} from './components/ui/Shimmer';
+import {
+  AnimatedCommunitiesIcon,
+  AnimatedGlobeIcon,
+  AnimatedMessageIcon,
+  AnimatedPhoneRingIcon,
+  AnimatedPlusFabIcon,
+  AnimatedQrMatrixIcon,
+  AnimatedSearchPulseIcon,
+  AnimatedSettingsGearIcon,
+  AnimatedShieldLockIcon,
+  AnimatedStatusOrbitIcon,
+  AnimatedThemeOrbIcon,
+} from './components/ui/AnimatedIcons';
 
 const UpdatesView = lazy(() =>
   import('./components/UpdatesView').then((m) => ({ default: m.UpdatesView }))
@@ -249,7 +268,8 @@ export default function App() {
   const [ownProfile, setOwnProfile] = useState<UserPublicProfile | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [privateLoaded, setPrivateLoaded] = useState(false);
-  const [privateSettings, setPrivateSettings] = useState<UserPrivateAccount | null>(null);
+  const [firestorePrivateSettings, setFirestorePrivateSettings] = useState<UserPrivateAccount | null>(null);
+  const [localGuestState, setLocalGuestState] = useState<LocalGuestWorkspaceState | null>(null);
   const [myPrivateKey, setMyPrivateKey] = useState<CryptoKey | null>(null);
   const [myPublicKeyX, setMyPublicKeyX] = useState<string | null>(null);
   const [syncedIdentityRing, setSyncedIdentityRing] = useState<ImportedIdentityEntry[]>([]);
@@ -301,6 +321,8 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [sharedPeerPhone, setSharedPeerPhone] = useState<string | null>(null);
+  const [isMyPhoneSharedWithPeer, setIsMyPhoneSharedWithPeer] = useState<boolean>(false);
 
   const [blockedUids, setBlockedUids] = useState<string[]>(() => {
     try {
@@ -383,6 +405,9 @@ export default function App() {
       setFirebaseUser(user);
       setAuthReady(true);
       if (user) {
+        if (!user.isAnonymous) {
+          clearLocalGuestSession();
+        }
         sessionBootEpochRef.current = Date.now();
         msgNotifArmedAtRef.current = Date.now() + 3000;
         seenLiveMsgIdsRef.current = loadNotifiedMessageIds(user.uid);
@@ -423,7 +448,7 @@ export default function App() {
         setOwnProfile(null);
         setProfileLoaded(false);
         setPrivateLoaded(false);
-        setPrivateSettings(null);
+        setFirestorePrivateSettings(null);
         setMyPrivateKey(null);
         setMyPublicKeyX(null);
         setSyncedIdentityRing([]);
@@ -448,6 +473,8 @@ export default function App() {
         setParticipantCalls([]);
         setSelectedPeerId('');
         setSelectedGroupId('');
+        setSharedPeerPhone(null);
+        setIsMyPhoneSharedWithPeer(false);
         setAdminOpen(false);
         void updatePwaAppBadge(0);
         realtimeClient.setAccount(null);
@@ -455,6 +482,37 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  // Subscribe to pre-approved Instant Guest Workspace state
+  useEffect(() => {
+    return subscribeLocalGuestState((st) => {
+      setLocalGuestState(st);
+    });
+  }, []);
+
+  // Hydrate identity keys for local guest workspace on mount / switch
+  useEffect(() => {
+    if (firebaseUser || !localGuestState?.profile?.uid) return;
+    let cancelled = false;
+    void loadAllLocalIdentityKeys(localGuestState.profile.uid).then((keys) => {
+      if (cancelled) return;
+      for (const entry of keys) {
+        importedKeysRef.current.set(entry.x, entry.privateKey);
+      }
+      setSyncedIdentityRing(keys);
+      if (keys[0]) {
+        setMyPrivateKey((prev) => prev || keys[0].privateKey);
+        setMyPublicKeyX((prev) => prev || keys[0].x);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser, localGuestState?.profile?.uid]);
+
+  const isLocalGuest = !firebaseUser && Boolean(localGuestState);
+  const privateSettings =
+    firestorePrivateSettings ?? (isLocalGuest ? localGuestState?.privateSettings ?? null : null);
 
   useEffect(() => {
     if (privateSettings?.chatTheme && !localChatTheme) {
@@ -660,7 +718,7 @@ export default function App() {
     const unsubPrivate = onSnapshot(
       doc(db, 'users', uid, 'private', 'settings'),
       (snap) => {
-        setPrivateSettings(snap.exists() ? (snap.data() as UserPrivateAccount) : null);
+        setFirestorePrivateSettings(snap.exists() ? (snap.data() as UserPrivateAccount) : null);
         setPrivateLoaded(true);
       },
       (error) => {
@@ -1222,8 +1280,32 @@ export default function App() {
   const currentUser = useMemo(
     () =>
       ownProfile ||
-      (firebaseUser ? profiles.find((p) => p.uid === firebaseUser.uid) || null : null),
-    [ownProfile, profiles, firebaseUser]
+      (firebaseUser ? profiles.find((p) => p.uid === firebaseUser.uid) || null : null) ||
+      (isLocalGuest ? localGuestState?.profile || null : null),
+    [ownProfile, profiles, firebaseUser, isLocalGuest, localGuestState?.profile]
+  );
+
+  const effectiveConversations = useMemo(
+    () => (isLocalGuest && localGuestState ? localGuestState.conversations : conversations),
+    [isLocalGuest, localGuestState, conversations]
+  );
+
+  const effectiveJoinedGroups = useMemo(
+    () => (isLocalGuest && localGuestState ? localGuestState.groups : joinedGroups),
+    [isLocalGuest, localGuestState, joinedGroups]
+  );
+
+  const effectivePublicCommunities = useMemo(
+    () =>
+      isLocalGuest && localGuestState
+        ? localGuestState.groups.filter((g) => g.isPublic)
+        : publicCommunities,
+    [isLocalGuest, localGuestState, publicCommunities]
+  );
+
+  const effectiveStatuses = useMemo(
+    () => (isLocalGuest && localGuestState ? localGuestState.statuses : statuses),
+    [isLocalGuest, localGuestState, statuses]
   );
 
   const mergedProfiles = useMemo(() => {
@@ -1232,21 +1314,25 @@ export default function App() {
     for (const p of extraPeers) {
       if (!byUid.has(p.uid)) byUid.set(p.uid, p);
     }
+    if (isLocalGuest && localGuestState) {
+      byUid.set(localGuestState.conciergeProfile.uid, localGuestState.conciergeProfile);
+      byUid.set(localGuestState.profile.uid, localGuestState.profile);
+    }
     if (ownProfile) byUid.set(ownProfile.uid, ownProfile);
     return Array.from(byUid.values());
-  }, [ownProfile, profiles, extraPeers]);
+  }, [ownProfile, profiles, extraPeers, isLocalGuest, localGuestState]);
 
   const contacts = useMemo(
-    () => mergedProfiles.filter((p) => p.uid !== firebaseUser?.uid),
-    [mergedProfiles, firebaseUser?.uid]
+    () => mergedProfiles.filter((p) => p.uid !== currentUser?.uid),
+    [mergedProfiles, currentUser?.uid]
   );
 
   const allGroups = useMemo(() => {
     const byId = new Map<string, GroupDoc>();
-    for (const g of publicCommunities) byId.set(g.id, g);
-    for (const g of joinedGroups) byId.set(g.id, g);
+    for (const g of effectivePublicCommunities) byId.set(g.id, g);
+    for (const g of effectiveJoinedGroups) byId.set(g.id, g);
     return Array.from(byId.values());
-  }, [joinedGroups, publicCommunities]);
+  }, [effectiveJoinedGroups, effectivePublicCommunities]);
 
   const activePeer = useMemo(() => {
     if (!selectedPeerId || selectedGroupId) return null;
@@ -1261,15 +1347,49 @@ export default function App() {
   const activeConversation = useMemo(() => {
     if (!currentUser || !activePeer) return undefined;
     const convId = makeConversationId(currentUser.uid, activePeer.uid);
-    return conversations.find((c) => c.id === convId);
-  }, [conversations, currentUser, activePeer]);
+    return effectiveConversations.find((c) => c.id === convId);
+  }, [effectiveConversations, currentUser, activePeer]);
+
+  // Listen to per-contact phone visibility grants for the active peer (Firebase users only)
+  useEffect(() => {
+    if (!firebaseUser || !currentUser || !activePeer) {
+      setSharedPeerPhone(null);
+      setIsMyPhoneSharedWithPeer(false);
+      return;
+    }
+
+    const unsubPeerShare = onSnapshot(
+      doc(db, 'users', activePeer.uid, 'sharedPhones', currentUser.uid),
+      (snap) => {
+        setSharedPeerPhone(snap.exists() ? String(snap.data()?.phoneNumber || '') || null : null);
+      },
+      () => {
+        setSharedPeerPhone(null);
+      }
+    );
+
+    const unsubMyShare = onSnapshot(
+      doc(db, 'users', currentUser.uid, 'sharedPhones', activePeer.uid),
+      (snap) => {
+        setIsMyPhoneSharedWithPeer(snap.exists());
+      },
+      () => {
+        setIsMyPhoneSharedWithPeer(false);
+      }
+    );
+
+    return () => {
+      unsubPeerShare();
+      unsubMyShare();
+    };
+  }, [firebaseUser, currentUser?.uid, activePeer?.uid]);
 
   const activeStatusAuthorIds = useMemo(() => {
     const now = Date.now();
     return Array.from(
-      new Set(statuses.filter((s) => s.expiresAtMs > now).map((s) => s.authorId))
+      new Set(effectiveStatuses.filter((s) => s.expiresAtMs > now).map((s) => s.authorId))
     );
-  }, [statuses]);
+  }, [effectiveStatuses]);
 
   // 6A. Client-side Multi-Key E2EE Decryption (1:1 messages)
   useEffect(() => {
@@ -1930,16 +2050,84 @@ export default function App() {
     };
   }, [typingByAccount, conversations, currentUser, typingClockMs]);
 
+  const effectiveDecryptedMessages = useMemo(() => {
+    if (!isLocalGuest || !localGuestState) return decryptedMessages;
+    const base = [...localGuestState.directMessages];
+    const seen = new Set(base.map((m) => m.id));
+    for (const ov of Object.values(transferOverrides)) {
+      if (!seen.has(ov.messageId) && !ov.messageId.startsWith('gmsg_')) {
+        base.push({
+          id: ov.messageId,
+          conversationId: ov.conversationId,
+          senderId: ov.senderId,
+          recipientId: ov.recipientId,
+          text: '',
+          encrypted: true,
+          createdAtMs: ov.createdAtMs,
+          attachment: {
+            id: ov.attachmentId || ov.messageId,
+            fileName: ov.fileName,
+            mimeType: ov.mimeType,
+            totalBytes: ov.totalBytes,
+            bytesTransferred: ov.bytesTransferred,
+            progress: ov.status === 'complete' ? 100 : Math.min(99, ov.progress),
+            status: ov.status,
+            fileUrl: ov.fileUrl,
+            attachmentIv: ov.attachmentIv,
+            speedBps: ov.speedBps,
+            errorMessage: ov.errorMessage,
+          },
+        });
+      }
+    }
+    base.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    return base;
+  }, [isLocalGuest, localGuestState, decryptedMessages, transferOverrides]);
+
+  const effectiveDecryptedGroupMessages = useMemo(() => {
+    if (!isLocalGuest || !localGuestState) return decryptedGroupMessages;
+    const base = [...localGuestState.groupMessages];
+    const seen = new Set(base.map((m) => m.id));
+    for (const ov of Object.values(transferOverrides)) {
+      if (!seen.has(ov.messageId) && ov.messageId.startsWith('gmsg_')) {
+        base.push({
+          id: ov.messageId,
+          groupId: ov.conversationId,
+          senderId: ov.senderId,
+          senderName: localGuestState.profile.displayName,
+          text: '',
+          encrypted: true,
+          createdAtMs: ov.createdAtMs,
+          attachment: {
+            id: ov.attachmentId || ov.messageId,
+            fileName: ov.fileName,
+            mimeType: ov.mimeType,
+            totalBytes: ov.totalBytes,
+            bytesTransferred: ov.bytesTransferred,
+            progress: ov.status === 'complete' ? 100 : Math.min(99, ov.progress),
+            status: ov.status,
+            fileUrl: ov.fileUrl,
+            attachmentIv: ov.attachmentIv,
+            speedBps: ov.speedBps,
+            errorMessage: ov.errorMessage,
+          },
+        });
+      }
+    }
+    base.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    return base;
+  }, [isLocalGuest, localGuestState, decryptedGroupMessages, transferOverrides]);
+
   const activeConversationMessages = useMemo(() => {
     if (!currentUser || !activePeer) return [];
     const convId = makeConversationId(currentUser.uid, activePeer.uid);
-    return decryptedMessages.filter((m) => m.conversationId === convId);
-  }, [decryptedMessages, currentUser, activePeer]);
+    return effectiveDecryptedMessages.filter((m) => m.conversationId === convId);
+  }, [effectiveDecryptedMessages, currentUser, activePeer]);
 
   const activeGroupMessages = useMemo(() => {
     if (!activeGroup) return [];
-    return decryptedGroupMessages.filter((m) => m.groupId === activeGroup.id);
-  }, [decryptedGroupMessages, activeGroup]);
+    return effectiveDecryptedGroupMessages.filter((m) => m.groupId === activeGroup.id);
+  }, [effectiveDecryptedGroupMessages, activeGroup]);
 
   const activeGroupTypingActivities = useMemo(() => {
     if (!activeGroup) return [];
@@ -2002,7 +2190,7 @@ export default function App() {
   const unreadByPeer = useMemo(() => {
     if (!currentUser) return {};
     const counts: Record<string, number> = {};
-    for (const m of decryptedMessages) {
+    for (const m of effectiveDecryptedMessages) {
       if (m.senderId === currentUser.uid) continue;
       if (blockedUids.includes(m.senderId)) continue;
       if (activePeer?.uid === m.senderId && !activeGroup) continue;
@@ -2012,12 +2200,12 @@ export default function App() {
       }
     }
     return counts;
-  }, [decryptedMessages, currentUser, blockedUids, activePeer?.uid, activeGroup, roomLastReadMap]);
+  }, [effectiveDecryptedMessages, currentUser, blockedUids, activePeer?.uid, activeGroup, roomLastReadMap]);
 
   const unreadByGroup = useMemo(() => {
     if (!currentUser) return {};
     const counts: Record<string, number> = {};
-    for (const m of decryptedGroupMessages) {
+    for (const m of effectiveDecryptedGroupMessages) {
       if (m.senderId === currentUser.uid) continue;
       if (activeGroup?.id === m.groupId) continue;
       const cutoff = roomLastReadMap[`group:${m.groupId}`] ?? sessionBootEpochRef.current;
@@ -2026,7 +2214,7 @@ export default function App() {
       }
     }
     return counts;
-  }, [decryptedGroupMessages, currentUser, activeGroup?.id, roomLastReadMap]);
+  }, [effectiveDecryptedGroupMessages, currentUser, activeGroup?.id, roomLastReadMap]);
 
   const totalUnreadCount = useMemo(
     () =>
@@ -2128,7 +2316,7 @@ export default function App() {
 
   // Automatically ask for Voice, Video & Alert permissions right after login if not yet granted
   useEffect(() => {
-    if (!currentUser || !privateSettings) return;
+    if (!firebaseUser || !currentUser || !privateSettings) return;
     if (startupPermCheckedUidRef.current === currentUser.uid) return;
     startupPermCheckedUidRef.current = currentUser.uid;
 
@@ -2608,21 +2796,98 @@ export default function App() {
     }
   };
 
-  const handleGuestSignIn = async () => {
+  const handleGuestSignIn = async (guestName?: string) => {
     setSigningIn(true);
     setAuthError(null);
+    const desiredName = guestName?.trim();
     try {
-      await signInAnonymously(auth);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Guest sign-in failed');
+      const cred = await signInAnonymously(auth);
+      const guestUid = cred.user.uid;
+      const { privateKey, publicKeyJwk, syncedKeyJwk } =
+        await generateAndStoreIdentityKeyPair(guestUid);
+      const shortTag = guestUid.slice(-4).toUpperCase();
+      const cleanDisplayName = desiredName || `Guest ${shortTag}`;
+      await createUserAccountDocs({
+        uid: guestUid,
+        email: '',
+        displayName: cleanDisplayName,
+        handle: normalizeHandle('', cleanDisplayName),
+        accountType: 'personal',
+        role: 'Guest Explorer',
+        location: 'AirHub Guest',
+        bio: 'Instant Guest Session · End-to-End Encrypted',
+        accentColor: '#10B981',
+        isGuest: true,
+        publicKeyJwk,
+        e2eeSyncedKey: syncedKeyJwk,
+      });
+      setMyPrivateKey(privateKey);
+      const keys = await loadAllLocalIdentityKeys(guestUid);
+      setSyncedIdentityRing(keys);
+      if (keys[0]) setMyPublicKeyX(keys[0].x);
+      toast.success('Guest workspace ready');
+    } catch {
+      try {
+        const localUid = `guest_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+        const { privateKey, publicKeyJwk, syncedKeyJwk } =
+          await generateAndStoreIdentityKeyPair(localUid);
+        const session = await createLocalGuestSession({
+          uid: localUid,
+          displayName: desiredName,
+          publicKeyJwk,
+          e2eeSyncedKey: syncedKeyJwk,
+        });
+        setLocalGuestState(session);
+        setMyPrivateKey(privateKey);
+        const keys = await loadAllLocalIdentityKeys(localUid);
+        setSyncedIdentityRing(keys);
+        if (keys[0]) setMyPublicKeyX(keys[0].x);
+        setActiveSection('chats');
+        setSelectedPeerId(session.conciergeProfile.uid);
+        toast.success('Instant Guest Mode active — welcome to AirHub!');
+      } catch (fallbackErr) {
+        setAuthError(
+          fallbackErr instanceof Error ? fallbackErr.message : 'Guest sign-in failed'
+        );
+      }
     } finally {
       setSigningIn(false);
     }
   };
 
+  const handleUpgradeGuest = async () => {
+    const user = auth.currentUser;
+    if (!user) {
+      await handleGoogleSignIn();
+      return;
+    }
+    if (!user.isAnonymous) return;
+    try {
+      const result = await linkWithPopup(user, googleProvider);
+      await result.user.getIdToken(true);
+      const linkedEmail = result.user.email || user.email || '';
+      await upgradeGuestProfileToStandard(user.uid, linkedEmail);
+      toast.success('Guest account linked to Google and upgraded!');
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/credential-already-in-use') {
+        toast.error('That Google account already exists on AirHub. Sign out and sign in with Google directly.');
+      } else {
+        toast.error(formatAppError(err, 'Unable to link Google account'));
+      }
+    }
+  };
+
   useEffect(() => {
-    if (!firebaseUser || !privateLoaded) return;
     const now = Date.now();
+    if (isLocalGuest && currentUser?.guestExpiresAtMs) {
+      if (now > currentUser.guestExpiresAtMs) {
+        toast.error('Guest session has expired (2-hour limit).');
+        void handleSignOut();
+      }
+      return;
+    }
+    if (!firebaseUser || !privateLoaded) return;
     if (firebaseUser.isAnonymous && currentUser?.guestExpiresAtMs) {
       if (now > currentUser.guestExpiresAtMs) {
         toast.error('Guest session has expired (2-hour limit). Please sign in again.');
@@ -2630,7 +2895,7 @@ export default function App() {
         return;
       }
     }
-    if (!firebaseUser.isAnonymous && !currentUser?.phoneVerified) {
+    if (!firebaseUser.isAnonymous && !isSuperAdmin && !currentUser?.phoneVerified) {
       if (!privateSettings?.phoneDeadlineAtMs) {
         const deadline = now + 3 * 24 * 60 * 60 * 1000;
         void backfillPhoneDeadlineIfMissing(firebaseUser.uid, deadline);
@@ -2644,18 +2909,24 @@ export default function App() {
         }
       }
     }
-  }, [firebaseUser, currentUser, privateSettings, privateLoaded]);
+  }, [firebaseUser, isLocalGuest, currentUser, privateSettings, privateLoaded, isSuperAdmin]);
 
   const handleSignOut = async () => {
     stopIncomingCallRing();
     stopOutgoingRingback();
-    await cleanupPushTokensOnSignOut(auth.currentUser);
+    if (auth.currentUser) {
+      await cleanupPushTokensOnSignOut(auth.currentUser);
+    }
+    clearLocalGuestSession();
+    setLocalGuestState(null);
     clearDerivedKeyCache();
     clearDecryptedAttachmentCache();
     aesKeyCacheRef.current.clear();
     importedKeysRef.current.clear();
     realtimeClient.setAccount(null);
-    await signOut(auth);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
   };
 
   const activeChatTheme: AirHubThemeId =
@@ -2806,6 +3077,10 @@ export default function App() {
     targetPeer: UserPublicProfile | null = activePeer
   ) => {
     if (!currentUser || !targetPeer || !privateSettings) return;
+    if (isLocalGuest && !auth.currentUser) {
+      toast.info('Connect a Google account in Profile → Upgrade with Google for live multi-device calls.');
+      return;
+    }
     setExtraPeers((prev) =>
       prev.some((p) => p.uid === targetPeer.uid) ? prev : [targetPeer, ...prev]
     );
@@ -2836,6 +3111,10 @@ export default function App() {
 
   const handleRequestGroupCallStart = async (mode: 'audio' | 'video', grp: GroupDoc) => {
     if (!currentUser || !privateSettings) return;
+    if (isLocalGuest && !auth.currentUser) {
+      toast.info('Connect a Google account in Profile → Upgrade with Google for live group calls.');
+      return;
+    }
     const otherMembers = grp.memberIds.filter((id) => id !== currentUser.uid);
     if (otherMembers.length === 0) {
       toast.error('Add at least one member to start a group call');
@@ -3007,15 +3286,13 @@ export default function App() {
   if (!authReady || (firebaseUser && (!profileLoaded || !privateLoaded))) {
     return (
       <>
-        <div className="min-h-screen grid place-items-center bg-background text-muted-foreground text-sm">
-          Loading…
-        </div>
+        <AppShellShimmer />
         <Toaster richColors position="top-center" />
       </>
     );
   }
 
-  if (!firebaseUser || !currentUser || !privateSettings) {
+  if ((!firebaseUser && !isLocalGuest) || !currentUser || !privateSettings) {
     return (
       <>
         <AuthScreen
@@ -3060,13 +3337,37 @@ export default function App() {
   const navItems: Array<{
     id: PrimarySection;
     label: string;
-    icon: typeof MessageCircle;
+    renderIcon: (active: boolean) => React.ReactNode;
     badge?: number;
   }> = [
-    { id: 'chats', label: 'Chats', icon: MessageCircle, badge: totalUnreadCount },
-    { id: 'updates', label: 'Updates', icon: CircleDot },
-    { id: 'communities', label: 'Communities', icon: Users },
-    { id: 'calls', label: 'Calls', icon: Phone, badge: unseenMissedCalls.length },
+    {
+      id: 'chats',
+      label: 'Chats',
+      renderIcon: (active) => <AnimatedMessageIcon className="w-5 h-5 relative z-10" active={active} />,
+      badge: totalUnreadCount,
+    },
+    {
+      id: 'updates',
+      label: 'Updates',
+      renderIcon: (active) => <AnimatedStatusOrbitIcon className="w-5 h-5 relative z-10" active={active} />,
+    },
+    {
+      id: 'communities',
+      label: 'Communities',
+      renderIcon: (active) => <AnimatedCommunitiesIcon className="w-5 h-5 relative z-10" active={active} />,
+    },
+    {
+      id: 'calls',
+      label: 'Calls',
+      renderIcon: (active) => (
+        <AnimatedPhoneRingIcon
+          className="w-5 h-5 relative z-10"
+          active={active}
+          ringing={unseenMissedCalls.length > 0}
+        />
+      ),
+      badge: unseenMissedCalls.length,
+    },
   ];
 
   const handleDesktopNavClick = (section: PrimarySection) => {
@@ -3107,7 +3408,6 @@ export default function App() {
           </motion.button>
 
           {navItems.map((item) => {
-            const Icon = item.icon;
             const active = activeSection === item.id;
             return (
               <motion.button
@@ -3129,7 +3429,7 @@ export default function App() {
                     className="absolute inset-0 rounded-2xl bg-accent -z-0"
                   />
                 )}
-                <Icon className="w-5 h-5 relative z-10" />
+                {item.renderIcon(active)}
                 {item.badge && item.badge > 0 ? (
                   <span className="absolute top-1 right-1 z-20 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
                     {item.badge}
@@ -3157,7 +3457,7 @@ export default function App() {
                 className="absolute inset-0 rounded-2xl bg-accent -z-0"
               />
             )}
-            <Globe className="w-5 h-5 relative z-10" />
+            <AnimatedGlobeIcon className="w-5 h-5 relative z-10" active={activeSection === 'directory'} />
           </motion.button>
         </div>
 
@@ -3181,7 +3481,7 @@ export default function App() {
             title={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
           >
-            {colorMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            <AnimatedThemeOrbIcon className="w-5 h-5" isDark={colorMode === 'dark'} />
           </motion.button>
 
           <motion.button
@@ -3191,7 +3491,7 @@ export default function App() {
             title="QR Profile Share"
             className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
           >
-            <QrCode className="w-5 h-5" />
+            <AnimatedQrMatrixIcon className="w-5 h-5" />
           </motion.button>
 
           <motion.button
@@ -3201,7 +3501,7 @@ export default function App() {
             title="Settings"
             className="w-11 h-11 rounded-2xl text-muted-foreground hover:bg-secondary hover:text-foreground grid place-items-center cursor-pointer"
           >
-            <Settings className="w-5 h-5" />
+            <AnimatedSettingsGearIcon className="w-5 h-5" />
           </motion.button>
 
           <motion.button
@@ -3235,13 +3535,23 @@ export default function App() {
         } relative w-full md:w-[372px] lg:w-[390px] border-r border-border flex-col bg-card shrink-0 min-h-0`}
       >
         {/* Top App Header */}
-        <header className="px-4 py-3 border-b border-border/70 bg-card flex items-center justify-between gap-2 shrink-0 pt-safe">
+        <header className="px-4 py-3 border-b border-border/70 airhub-glass-header flex items-center justify-between gap-2 shrink-0 pt-safe z-20">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="text-xl font-bold tracking-tight truncate">
               {sectionTitle === 'AirHub' ? (
                 <span className="flex items-center gap-2">
                   <AirHubLogo className="w-7 h-7 rounded-lg md:hidden shrink-0 shadow-xs" />
                   <span className="text-primary">AirHub</span>
+                  {currentUser.isGuest && (
+                    <button
+                      type="button"
+                      onClick={() => void handleUpgradeGuest()}
+                      className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer"
+                      title="Guest Mode active · Tap to upgrade with Google"
+                    >
+                      Guest
+                    </button>
+                  )}
                   <VerifiedBadge
                     tier={currentUser.verifiedBadge}
                     perks={currentUser.badgePerks}
@@ -3263,7 +3573,7 @@ export default function App() {
               onClick={() => setQrOpen(true)}
               title="Share Profile QR Code"
             >
-              <QrCode className="w-5 h-5" />
+              <AnimatedQrMatrixIcon className="w-5 h-5" />
             </Button>
 
             <Button
@@ -3273,7 +3583,7 @@ export default function App() {
               onClick={() => setGlobalSearchOpen(true)}
               title="Global directory & community search"
             >
-              <Search className="w-5 h-5" />
+              <AnimatedSearchPulseIcon className="w-5 h-5" />
             </Button>
 
             <Button
@@ -3283,7 +3593,7 @@ export default function App() {
               onClick={toggleColorMode}
               title={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
-              {colorMode === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+              <AnimatedThemeOrbIcon className="w-5 h-5" isDark={colorMode === 'dark'} />
             </Button>
 
             <div className="relative">
@@ -3321,7 +3631,7 @@ export default function App() {
                     }}
                     className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-secondary flex items-center gap-2.5 cursor-pointer"
                   >
-                    <Globe className="w-4 h-4 text-primary" />
+                    <AnimatedGlobeIcon className="w-4 h-4 text-primary" />
                     <span>Global directory</span>
                   </button>
                   <button
@@ -3345,7 +3655,7 @@ export default function App() {
                     }}
                     className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-secondary flex items-center gap-2.5 cursor-pointer"
                   >
-                    <Settings className="w-4 h-4 text-primary" />
+                    <AnimatedSettingsGearIcon className="w-4 h-4 text-primary" />
                     <span>Settings</span>
                   </button>
                   {isSuperAdmin && (
@@ -3471,11 +3781,11 @@ export default function App() {
               className="flex-1 flex flex-col min-h-0"
             >
               {activeSection === 'updates' ? (
-                <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading updates…</div>}>
+                <Suspense fallback={<FeedListShimmer />}>
                   <UpdatesView
                     currentUser={currentUser}
-                    statuses={statuses}
-                    publicCommunities={publicCommunities}
+                    statuses={effectiveStatuses}
+                    publicCommunities={effectivePublicCommunities}
                     allUsers={mergedProfiles}
                     onOpenCommunity={(grp) => handleSelectGroup(grp.id)}
                     onCreateChannel={() => setGroupCreateOpen(true)}
@@ -3484,11 +3794,11 @@ export default function App() {
                   />
                 </Suspense>
               ) : activeSection === 'communities' ? (
-                <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading communities…</div>}>
+                <Suspense fallback={<FeedListShimmer />}>
                   <CommunitiesView
                     currentUser={currentUser}
-                    groups={joinedGroups}
-                    publicCommunities={publicCommunities}
+                    groups={effectiveJoinedGroups}
+                    publicCommunities={effectivePublicCommunities}
                     onCreateCommunity={() => setGroupCreateOpen(true)}
                     onBrowsePublic={() => setGlobalSearchOpen(true)}
                     onSelectGroup={(grp) => handleSelectGroup(grp.id)}
@@ -3496,7 +3806,7 @@ export default function App() {
                   />
                 </Suspense>
               ) : activeSection === 'calls' ? (
-                <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading calls…</div>}>
+                <Suspense fallback={<FeedListShimmer />}>
                   <CallsView
                     currentUser={currentUser}
                     calls={allCallHistory}
@@ -3524,9 +3834,9 @@ export default function App() {
                 <ChatList
                   me={currentUser}
                   contacts={contacts}
-                  conversations={conversations}
-                  messages={decryptedMessages}
-                  groups={joinedGroups}
+                  conversations={effectiveConversations}
+                  messages={effectiveDecryptedMessages}
+                  groups={effectiveJoinedGroups}
                   onlineAccounts={onlineAccounts}
                   typingByAccount={effectiveTypingByAccount}
                   activityByAccount={effectiveActivityByAccount}
@@ -3557,16 +3867,15 @@ export default function App() {
               setGlobalSearchOpen(true);
             }
           }}
-          className="md:hidden absolute right-4 bottom-[76px] z-20 w-14 h-14 rounded-2xl bg-primary text-primary-foreground shadow-lg hover:bg-primary/90 grid place-items-center cursor-pointer"
+          className="md:hidden absolute right-4 bottom-[76px] z-20 w-14 h-14 rounded-2xl bg-primary text-primary-foreground shadow-lg shadow-primary/30 hover:bg-primary/90 grid place-items-center cursor-pointer"
           title={activeSection === 'communities' ? 'New community' : 'New chat or call'}
         >
-          <Plus className="w-6 h-6" />
+          <AnimatedPlusFabIcon className="w-6 h-6" />
         </motion.button>
 
         {/* Mobile 4-Tab Bottom Navigation Bar */}
-        <nav className="md:hidden border-t border-border bg-card px-2 py-1.5 pb-safe flex items-center justify-around gap-1 shrink-0">
+        <nav className="md:hidden border-t border-border airhub-glass-header px-2 py-1.5 pb-safe flex items-center justify-around gap-1 shrink-0">
           {navItems.map((item) => {
-            const Icon = item.icon;
             const active = activeSection === item.id;
             return (
               <motion.button
@@ -3594,7 +3903,7 @@ export default function App() {
                       className="absolute inset-0 rounded-full bg-accent -z-0"
                     />
                   )}
-                  <Icon className="w-5 h-5 relative z-10" />
+                  {item.renderIcon(active)}
                   {item.badge && item.badge > 0 ? (
                     <span className="absolute -top-0.5 right-2 z-20 min-w-[16px] h-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] font-bold grid place-items-center tabular-nums">
                       {item.badge}
@@ -3614,7 +3923,7 @@ export default function App() {
         </nav>
 
         <footer className="hidden md:flex px-3 py-2.5 border-t border-border text-[11px] text-muted-foreground items-center gap-1.5 justify-center shrink-0">
-          <Lock className="w-3 h-3 text-primary" /> End-to-end encrypted
+          <AnimatedShieldLockIcon className="w-3.5 h-3.5 text-primary" active /> End-to-end encrypted
         </footer>
       </aside>
 
@@ -3659,25 +3968,50 @@ export default function App() {
               />
 
               {showInfoDrawer && (
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    <aside className="hidden lg:flex w-[320px] xl:w-[340px] shrink-0 border-l border-border bg-card flex-col">
+                      <FeedListShimmer count={5} />
+                    </aside>
+                  }
+                >
                   <ContactInfoDrawer
                     contact={activePeer}
+                    conversation={activeConversation}
+                    currentUserUid={currentUser.uid}
+                    myIsGuest={Boolean(firebaseUser?.isAnonymous || currentUser.isGuest)}
+                    myPhoneNumber={privateSettings?.phoneNumber}
+                    myPhoneVerified={Boolean(currentUser.phoneVerified)}
+                    sharedPeerPhone={sharedPeerPhone}
+                    isMyPhoneSharedWithPeer={isMyPhoneSharedWithPeer}
                     messages={activeConversationMessages}
                     isOnline={onlineAccounts.includes(activePeer.uid)}
                     onStartCall={(mode) => void handleRequestCallStart(mode, activePeer)}
+                    onToggleSharePhone={async (share) => {
+                      if (share) {
+                        if (!privateSettings?.phoneNumber || !currentUser.phoneVerified) {
+                          setShowPhoneVerifyModal(true);
+                          return;
+                        }
+                        await grantPhoneShare(currentUser.uid, activePeer.uid, privateSettings.phoneNumber);
+                        toast.success(`Shared your phone number with ${activePeer.displayName}`);
+                      } else {
+                        await revokePhoneShare(currentUser.uid, activePeer.uid);
+                        toast.success(`Hid your phone number from ${activePeer.displayName}`);
+                      }
+                    }}
+                    onRespondRequest={async (decision) => {
+                      await respondToConversationRequest(currentUser.uid, activePeer.uid, decision);
+                      toast.success(decision === 'accepted' ? 'Message request accepted' : 'Message request declined');
+                    }}
+                    onOpenPhoneVerify={() => setShowPhoneVerifyModal(true)}
                     onClose={() => setShowInfoDrawer(false)}
                   />
                 </Suspense>
               )}
             </>
           ) : activeGroup ? (
-            <Suspense
-              fallback={
-                <div className="flex-1 grid place-items-center text-sm text-muted-foreground">
-                  Loading room…
-                </div>
-              }
-            >
+            <Suspense fallback={<ChatThreadShimmer />}>
               <GroupChatView
                 key={activeGroup.id}
                 currentUser={currentUser}
@@ -3718,7 +4052,7 @@ export default function App() {
             </Suspense>
           ) : activeSection === 'account' ? (
             <div className="flex-1 flex flex-col min-w-0 h-full">
-              <header className="md:hidden px-3 py-2.5 border-b border-border bg-card flex items-center gap-2 shrink-0 pt-safe">
+              <header className="md:hidden px-3 py-2.5 border-b border-border airhub-glass-header flex items-center gap-2 shrink-0 pt-safe">
                 <Button
                   size="icon"
                   variant="ghost"
@@ -3730,7 +4064,7 @@ export default function App() {
                 </Button>
                 <span className="font-bold text-base">Account &amp; Profile</span>
               </header>
-              <Suspense fallback={null}>
+              <Suspense fallback={<FeedListShimmer />}>
                 <AccountHubView
                   currentUser={currentUser}
                   privateSettings={privateSettings}
@@ -3745,16 +4079,17 @@ export default function App() {
                   }
                   onOpenAdmin={() => setAdminOpen(true)}
                   onOpenPhoneVerify={() => setShowPhoneVerifyModal(true)}
+                  onUpgradeGuest={handleUpgradeGuest}
                   onSignOut={() => void handleSignOut()}
                 />
               </Suspense>
             </div>
           ) : activeSection === 'updates' ? (
-            <Suspense fallback={null}>
+            <Suspense fallback={<FeedListShimmer />}>
               <UpdatesView
                 currentUser={currentUser}
-                statuses={statuses}
-                publicCommunities={publicCommunities}
+                statuses={effectiveStatuses}
+                publicCommunities={effectivePublicCommunities}
                 allUsers={mergedProfiles}
                 onOpenCommunity={(grp) => handleSelectGroup(grp.id)}
                 onCreateChannel={() => setGroupCreateOpen(true)}
@@ -3763,11 +4098,11 @@ export default function App() {
               />
             </Suspense>
           ) : activeSection === 'communities' ? (
-            <Suspense fallback={null}>
+            <Suspense fallback={<FeedListShimmer />}>
               <CommunitiesView
                 currentUser={currentUser}
-                groups={joinedGroups}
-                publicCommunities={publicCommunities}
+                groups={effectiveJoinedGroups}
+                publicCommunities={effectivePublicCommunities}
                 onCreateCommunity={() => setGroupCreateOpen(true)}
                 onBrowsePublic={() => setGlobalSearchOpen(true)}
                 onSelectGroup={(grp) => handleSelectGroup(grp.id)}
@@ -3775,7 +4110,7 @@ export default function App() {
               />
             </Suspense>
           ) : activeSection === 'calls' ? (
-            <Suspense fallback={null}>
+            <Suspense fallback={<FeedListShimmer />}>
               <CallsView
                 currentUser={currentUser}
                 calls={allCallHistory}
@@ -3788,12 +4123,23 @@ export default function App() {
           ) : (
             <div className="flex-1 relative chat-surface grid place-items-center text-center p-8 overflow-hidden">
               <div className="chat-doodle-bg" />
-              <div className="relative z-10 max-w-md space-y-5 bg-card/90 backdrop-blur-md border border-border rounded-3xl p-8 shadow-sm">
-                <AirHubLogo className="w-20 h-20 rounded-3xl mx-auto shadow-lg" />
+              <motion.div
+                initial={{ opacity: 0, y: 12, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                className="relative z-10 max-w-md space-y-5 bg-card/88 backdrop-blur-xl border border-border/80 rounded-3xl p-8 shadow-xl"
+              >
+                <motion.div
+                  animate={{ y: [0, -4, 0] }}
+                  transition={{ duration: 3.6, repeat: Infinity, ease: 'easeInOut' }}
+                  className="mx-auto w-fit"
+                >
+                  <AirHubLogo className="w-20 h-20 rounded-3xl shadow-lg shadow-primary/25" />
+                </motion.div>
                 <div>
-                  <h2 className="text-2xl font-bold tracking-tight">AirHub for Desktop</h2>
+                  <h2 className="text-2xl font-bold tracking-tight">AirHub Workspace</h2>
                   <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
-                    Select any conversation on the left, explore public communities, or launch encrypted HD multi-device calls.
+                    Select any conversation on the left, explore public communities, or share up to 100 MB encrypted files and animated reactions.
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-3 pt-1">
@@ -3803,23 +4149,23 @@ export default function App() {
                     className="h-11 rounded-full font-semibold"
                     onClick={() => setGlobalSearchOpen(true)}
                   >
-                    <Globe className="w-4 h-4 text-primary mr-2" />
+                    <AnimatedGlobeIcon className="w-4 h-4 text-primary mr-2" />
                     Directory
                   </Button>
                   <Button
                     type="button"
-                    className="h-11 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
+                    className="h-11 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 font-semibold shadow-sm shadow-primary/20"
                     onClick={() => setGroupCreateOpen(true)}
                   >
-                    <Users className="w-4 h-4 mr-2" />
+                    <AnimatedCommunitiesIcon className="w-4 h-4 mr-2" />
                     New Group
                   </Button>
                 </div>
                 <p className="text-[11px] text-muted-foreground flex items-center justify-center gap-1.5 pt-2">
-                  <Lock className="w-3 h-3 text-primary" />
+                  <AnimatedShieldLockIcon className="w-3.5 h-3.5 text-primary" active />
                   <span>Your personal messages &amp; calls are end-to-end encrypted</span>
                 </p>
-              </div>
+              </motion.div>
             </div>
           )}
           </motion.div>
@@ -3843,6 +4189,8 @@ export default function App() {
               setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
             }
             onOpenBackgroundPermissions={() => setBackgroundPermOpen(true)}
+            onOpenPhoneVerify={() => setShowPhoneVerifyModal(true)}
+            onUpgradeGuest={handleUpgradeGuest}
             onNotificationPrefsChanged={(prefs) => setNotificationPrefs(prefs)}
             onKeysUpdated={(pk) => {
               setMyPrivateKey(pk);
@@ -3924,7 +4272,7 @@ export default function App() {
       )}
 
       {/* Super Admin Console — strictly gated to mahmudnil48@gmail.com */}
-      {isSuperAdmin && adminOpen && (
+      {isSuperAdmin && firebaseUser && adminOpen && (
         <Suspense fallback={null}>
           <AdminPanel
             open={adminOpen}
@@ -3983,11 +4331,17 @@ export default function App() {
       {currentUser && privateSettings && (
         <PhoneVerificationModal
           open={
-            (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
-             Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs)) ||
+            (!isSuperAdmin &&
+              !isLocalGuest &&
+              !currentUser.isGuest &&
+              (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
+               Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))) ||
             showPhoneVerifyModal
           }
           mode={
+            !isSuperAdmin &&
+            !isLocalGuest &&
+            !currentUser.isGuest &&
             (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
              Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))
               ? 'suspended-gate'
@@ -3996,12 +4350,6 @@ export default function App() {
           userEmail={firebaseUser?.email || ''}
           currentPhoneNumber={privateSettings.phoneNumber}
           phoneVerificationRequested={Boolean(currentUser.phoneVerificationRequested || privateSettings.phoneVerificationRequested)}
-          deadlineAtMs={privateSettings.phoneDeadlineAtMs}
-          onVerified={async (e164Phone) => {
-            await recordPhoneVerifiedSuccess(currentUser.uid, e164Phone);
-            setShowPhoneVerifyModal(false);
-            toast.success('Phone number verified successfully!');
-          }}
           onClose={() => setShowPhoneVerifyModal(false)}
           onSignOut={() => void handleSignOut()}
         />

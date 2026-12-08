@@ -17,7 +17,7 @@ import {
   SUPER_ADMIN_EMAIL,
   UserPublicProfile,
 } from '../types/chat';
-import { db, formatAppError } from '../lib/firebase';
+import { BLUEPRINT_LIMITS, db, formatAppError } from '../lib/firebase';
 import { adminApprovePhoneVerification, grantUserVerifiedBadge, isSuperAdminEmail } from '../lib/realtimeClient';
 import { VerifiedBadge, VerifiedSealSvg } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
@@ -113,7 +113,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return effectiveUsers
       .filter((u) => {
         if (tierFilter === 'pending_phone') {
-          if (!u.phoneVerificationRequested && u.phoneVerified) return false;
+          if (!u.phoneVerificationRequested || u.phoneVerified) return false;
         } else if (tierFilter !== 'all') {
           const userTier = u.verifiedBadge || 'none';
           if (userTier !== tierFilter) return false;
@@ -156,16 +156,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const openPhoneApprovalModal = async (target: UserPublicProfile) => {
     setApprovingPhoneUser(target);
     setLoadingPhoneDetails(true);
-    setPhoneToApprove('+');
+    setPhoneToApprove('');
     try {
       const snap = await getDoc(doc(db, 'users', target.uid, 'private', 'settings'));
       if (snap.exists() && snap.data()?.phoneNumber) {
-        setPhoneToApprove(snap.data().phoneNumber);
+        setPhoneToApprove(String(snap.data().phoneNumber));
       } else {
-        setPhoneToApprove('+14155552671');
+        setPhoneToApprove('');
       }
     } catch {
-      setPhoneToApprove('+14155552671');
+      setPhoneToApprove('');
     } finally {
       setLoadingPhoneDetails(false);
     }
@@ -173,10 +173,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleConfirmPhoneApproval = async () => {
     if (!approvingPhoneUser) return;
+    const cleanPhone = phoneToApprove.trim();
+    if (!BLUEPRINT_LIMITS.PHONE_PATTERN.test(cleanPhone)) {
+      toast.error('Enter a valid E.164 mobile number (e.g. +14155552671 or +8801712345678).');
+      return;
+    }
     setSavingUid(approvingPhoneUser.uid);
     try {
-      await adminApprovePhoneVerification(approvingPhoneUser.uid, phoneToApprove);
-      toast.success(`Approved mobile number ${phoneToApprove} for ${approvingPhoneUser.displayName}`);
+      await adminApprovePhoneVerification(approvingPhoneUser.uid, cleanPhone);
+      toast.success(`Approved mobile number ${cleanPhone} for ${approvingPhoneUser.displayName}`);
       setApprovingPhoneUser(null);
     } catch (err) {
       toast.error(formatAppError(err, 'Unable to approve phone verification'));

@@ -13,6 +13,7 @@ import {
 import { AttachmentMeta } from '../types/chat';
 import { getDecryptedAttachmentUrl } from '../lib/realtimeClient';
 import { Button } from './ui/button';
+import { MediaTransferShimmer, ShimmerBlock } from './ui/Shimmer';
 
 interface AttachmentCardProps {
   attachment: AttachmentMeta;
@@ -138,12 +139,12 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     if (isImage || isVideo) {
       return (
         <div
-          className="w-[238px] sm:w-[270px] rounded-xl overflow-hidden border border-black/10 dark:border-white/10 bg-black/15 dark:bg-black/35"
+          className="relative w-[238px] sm:w-[270px] rounded-xl overflow-hidden border border-black/10 dark:border-white/10 airhub-shimmer"
           aria-live="polite"
         >
-          <div className="h-36 px-3.5 py-3 flex flex-col justify-between">
+          <div className="h-36 px-3.5 py-3 flex flex-col justify-between relative z-10">
             <div className="flex items-start justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/45 backdrop-blur-sm px-2.5 py-1 text-[11px] font-semibold text-white">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/55 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-white">
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                 <span>{pct}%</span>
               </span>
@@ -151,7 +152,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
                 <button
                   type="button"
                   onClick={() => onCancelUpload(attachment.id)}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/65 cursor-pointer"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/75 cursor-pointer"
                   title="Cancel upload"
                   aria-label="Cancel upload"
                 >
@@ -160,14 +161,14 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
               )}
             </div>
 
-            <div className="space-y-1.5 bg-black/45 backdrop-blur-sm rounded-xl p-2 text-white">
+            <div className="space-y-1.5 bg-black/55 backdrop-blur-md rounded-xl p-2 text-white">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="truncate font-medium">{attachment.fileName}</span>
                 <span className="font-mono tabular-nums shrink-0 opacity-90">{pct}%</span>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
                 <div
-                  className="h-full rounded-full bg-white transition-[width] duration-150 ease-out"
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-white transition-[width] duration-150 ease-out"
                   style={{ width: `${pct}%` }}
                   role="progressbar"
                   aria-valuenow={pct}
@@ -190,7 +191,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     }
 
     return (
-      <div className="w-full min-w-[230px] max-w-[300px] rounded-xl bg-black/5 dark:bg-white/5 p-2.5" aria-live="polite">
+      <div className="w-full min-w-[230px] max-w-[300px] rounded-xl airhub-shimmer p-2.5 border border-black/10 dark:border-white/10" aria-live="polite">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <Loader2 className="h-4 w-4 animate-spin shrink-0 opacity-85" />
@@ -279,30 +280,18 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     return (
       <div className="relative group">
         {(!decryptedUrl || !mediaLoaded) && (
-          <div className="w-[236px] sm:w-[268px] h-44 rounded-xl bg-black/15 dark:bg-white/10 p-3 flex flex-col justify-between">
-            <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-black/45 px-2.5 py-1 text-[10.5px] font-semibold text-white">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              <span className="font-mono tabular-nums">{loadPct}%</span>
-            </span>
-            <div className="space-y-1.5 bg-black/45 rounded-lg p-2 text-white">
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span className="truncate">
-                  {waitingForKey
-                    ? 'Unlocking encryption key…'
-                    : decrypting
-                    ? 'Decrypting photo…'
-                    : 'Rendering image…'}
-                </span>
-                <span className="font-mono tabular-nums">{formatBytes(attachment.totalBytes)}</span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-white transition-[width] duration-300"
-                  style={{ width: `${loadPct}%` }}
-                />
-              </div>
-            </div>
-          </div>
+          <MediaTransferShimmer
+            label={
+              waitingForKey
+                ? 'Unlocking encryption key…'
+                : decrypting
+                ? 'Decrypting photo…'
+                : 'Rendering image…'
+            }
+            sizeLabel={formatBytes(attachment.totalBytes)}
+            pct={loadPct}
+            variant="image"
+          />
         )}
         {decryptedUrl && (
           <>
@@ -316,7 +305,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
                 alt={attachment.fileName}
                 referrerPolicy="no-referrer"
                 onLoad={() => setMediaLoaded(true)}
-                className="rounded-lg max-w-full max-h-72 object-cover"
+                className="rounded-lg max-w-full max-h-72 object-cover transition-opacity duration-300"
               />
             </button>
             {mediaLoaded && (
@@ -341,26 +330,12 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     return (
       <div className="relative group">
         {!decryptedUrl ? (
-          <div className="w-[236px] sm:w-[268px] h-40 rounded-xl bg-black/15 dark:bg-white/10 p-3 flex flex-col justify-between">
-            <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-black/45 px-2.5 py-1 text-[10.5px] font-semibold text-white">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              <span className="font-mono tabular-nums">{loadPct}%</span>
-            </span>
-            <div className="space-y-1.5 bg-black/45 rounded-lg p-2 text-white">
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span className="truncate">
-                  {waitingForKey ? 'Unlocking encryption key…' : 'Decrypting video…'}
-                </span>
-                <span className="font-mono tabular-nums">{formatBytes(attachment.totalBytes)}</span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-white transition-[width] duration-300"
-                  style={{ width: `${loadPct}%` }}
-                />
-              </div>
-            </div>
-          </div>
+          <MediaTransferShimmer
+            label={waitingForKey ? 'Unlocking encryption key…' : 'Decrypting video…'}
+            sizeLabel={formatBytes(attachment.totalBytes)}
+            pct={loadPct}
+            variant="video"
+          />
         ) : (
           <>
             <video src={decryptedUrl} controls className="rounded-lg max-w-full max-h-72" />
@@ -447,10 +422,19 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     <div className="flex items-center gap-2.5 min-w-[200px] py-0.5">
       <FileIcon className="w-6 h-6 opacity-80 shrink-0" />
       <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium truncate">{attachment.fileName}</div>
-        <div className="text-[10px] opacity-70 font-mono tabular-nums">
-          {formatBytes(attachment.totalBytes)} · E2EE
-        </div>
+        {decrypting || !decryptedUrl ? (
+          <div className="space-y-1.5">
+            <div className="text-sm font-medium truncate">{attachment.fileName}</div>
+            <ShimmerBlock className="h-2.5 w-28 rounded-md" />
+          </div>
+        ) : (
+          <>
+            <div className="text-sm font-medium truncate">{attachment.fileName}</div>
+            <div className="text-[10px] opacity-70 font-mono tabular-nums">
+              {formatBytes(attachment.totalBytes)} · E2EE
+            </div>
+          </>
+        )}
       </div>
       <Button
         type="button"
