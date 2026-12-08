@@ -18,11 +18,15 @@
         "location": { "type": "string", "maxLength": 60 },
         "bio": { "type": "string", "maxLength": 200 },
         "availability": { "type": "string", "enum": ["available", "in-call", "busy", "away"] },
-        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 150000 },
         "accentColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 },
         "verifiedBadge": { "type": "string", "enum": ["none", "gold", "silver", "blue"] },
         "badgePerks": { "type": "array", "description": "Perks granted alongside verified badge tier" },
         "badgeGrantedBy": { "type": "string", "maxLength": 128 },
+        "isGuest": { "type": "boolean" },
+        "guestExpiresAtMs": { "type": "number" },
+        "phoneVerified": { "type": "boolean" },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
         "publicKeyJwk": { "type": "object", "description": "ECDH P-256 public key JWK for E2EE" },
         "publicKeyHistory": { "type": "array", "description": "Up to 12 historical ECDH P-256 public keys for multi-device message history decryption" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -32,11 +36,17 @@
     },
     "UserPrivateAccount": {
       "title": "UserPrivateAccount",
-      "description": "Owner-only PII, synced E2EE key material, and private call routing preferences.",
+      "description": "Owner-only PII, phone verification & suspension metadata, synced E2EE key material, and private call routing preferences.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "phoneNumber": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "phoneVerifiedAtMs": { "type": "number" },
+        "phoneDeadlineAtMs": { "type": "number" },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "suspendedAtMs": { "type": "number" },
+        "suspensionEmailSentAtMs": { "type": "number" },
         "relayOnlyMode": { "type": "boolean" },
         "autoReconnect": { "type": "boolean" },
         "chatTheme": { "type": "string", "enum": ["slate", "ocean", "cobalt", "forest", "warm", "midnight"] },
@@ -46,9 +56,23 @@
       },
       "required": ["uid", "email", "relayOnlyMode", "autoReconnect", "updatedAt"]
     },
+    "PhoneShareGrant": {
+      "title": "PhoneShareGrant",
+      "description": "Explicit owner-controlled grant allowing a specific peer UID to view the owner's verified phone number.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phoneNumber": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "grantedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "viewerUid", "phoneNumber", "updatedAt"]
+    },
     "Conversation": {
       "title": "Conversation",
-      "description": "1:1 conversation metadata between two participants.",
+      "description": "1:1 conversation metadata and message-request gating between two participants.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -56,8 +80,18 @@
         "participantB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "participants": { "type": "array", "description": "Strictly 2 participant UIDs" },
         "lastMessagePreview": { "type": "string", "maxLength": 120 },
+        "requestStatus": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "requesterId": { "type": "string", "maxLength": 128 },
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "messageCount": { "type": "number" },
+        "acceptedAtMs": { "type": "number" },
         "typingAUntil": { "type": "number", "description": "Epoch ms until participantA typing indicator expires (0 when stopped)" },
         "typingBUntil": { "type": "number", "description": "Epoch ms until participantB typing indicator expires (0 when stopped)" },
+        "recordingAUntil": { "type": "number", "description": "Epoch ms until participantA voice-recording indicator expires (0 when stopped)" },
+        "recordingBUntil": { "type": "number", "description": "Epoch ms until participantB voice-recording indicator expires (0 when stopped)" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedPreview": { "type": "string", "maxLength": 140 },
+        "pinnedByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -84,6 +118,9 @@
         "attachmentIv": { "type": "string", "maxLength": 64 },
         "attachmentStatus": { "type": "string", "enum": ["uploading", "complete", "error"] },
         "attachmentUrl": { "type": "string", "maxLength": 300 },
+        "reactions": { "type": "object", "description": "Map of participant UID to reaction emoji" },
+        "editedAtMs": { "type": "number", "description": "Epoch ms when the message text was last edited" },
+        "forwardedFrom": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "conversationId", "senderId", "recipientId", "ciphertext", "iv", "e2eeVersion", "createdAt"]
@@ -111,7 +148,7 @@
         "kind": { "type": "string", "enum": ["group", "community"] },
         "description": { "type": "string", "maxLength": 300 },
         "category": { "type": "string", "maxLength": 40 },
-        "photoUrl": { "type": "string", "maxLength": 500 },
+        "photoUrl": { "type": "string", "maxLength": 150000 },
         "accentColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "adminIds": { "type": "array", "description": "UIDs with admin rights in the group/community" },
@@ -119,6 +156,13 @@
         "isPublic": { "type": "boolean" },
         "lastMessagePreview": { "type": "string", "maxLength": 120 },
         "groupKey": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedPreview": { "type": "string", "maxLength": 140 },
+        "pinnedByUid": { "type": "string", "maxLength": 128 },
+        "permissions": { "type": "object", "description": "Member permissions map (sendMessages, sendMedia, addMembers, pinMessages)" },
+        "slowModeSec": { "type": "number", "description": "Cooldown seconds between member messages (0 when off)" },
+        "restrictedMemberIds": { "type": "array", "description": "Muted member UIDs who cannot send messages" },
+        "bannedIds": { "type": "array", "description": "Kicked and banned user UIDs blocked from rejoining" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -133,7 +177,7 @@
         "groupId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "senderAvatarUrl": { "type": "string", "maxLength": 500 },
+        "senderAvatarUrl": { "type": "string", "maxLength": 150000 },
         "senderBadge": { "type": "string", "enum": ["none", "gold", "silver", "blue"] },
         "ciphertext": { "type": "string", "maxLength": 20000 },
         "iv": { "type": "string", "maxLength": 64 },
@@ -144,6 +188,9 @@
         "attachmentIv": { "type": "string", "maxLength": 64 },
         "attachmentStatus": { "type": "string", "enum": ["uploading", "complete", "error"] },
         "attachmentUrl": { "type": "string", "maxLength": 300 },
+        "reactions": { "type": "object", "description": "Map of member UID to reaction emoji" },
+        "editedAtMs": { "type": "number", "description": "Epoch ms when the group message text was last edited" },
+        "forwardedFrom": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "groupId", "senderId", "senderName", "ciphertext", "iv", "createdAt"]
@@ -166,11 +213,32 @@
         "calleeStreamToken": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_]+$" },
         "mode": { "type": "string", "enum": ["audio", "video"] },
         "status": { "type": "string", "enum": ["ringing", "active", "ended"] },
+        "endReason": { "type": "string", "enum": ["hangup", "declined", "missed", "expired", "cancelled"] },
+        "expiresAtMs": { "type": "number", "description": "Epoch ms after which an unanswered ringing call expires automatically" },
         "relayOnly": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "callerId", "calleeId", "roomToken", "callerStreamToken", "calleeStreamToken", "mode", "status", "relayOnly", "createdAt", "updatedAt"]
+    },
+    "PushToken": {
+      "title": "PushToken",
+      "description": "Device-level FCM and/or Web Push VAPID registration owned exclusively by the authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tokenType": { "type": "string", "enum": ["fcm", "webpush", "hybrid"] },
+        "fcmToken": { "type": "string", "maxLength": 512 },
+        "webPushEndpoint": { "type": "string", "maxLength": 1000 },
+        "webPushP256dh": { "type": "string", "maxLength": 256 },
+        "webPushAuth": { "type": "string", "maxLength": 128 },
+        "platform": { "type": "string", "maxLength": 64 },
+        "permissionState": { "type": "string", "enum": ["granted", "default", "denied", "unsupported"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "tokenType", "platform", "permissionState", "createdAt", "updatedAt"]
     },
     "CallSignal": {
       "title": "CallSignal",
@@ -202,7 +270,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "authorAvatarUrl": { "type": "string", "maxLength": 500 },
+        "authorAvatarUrl": { "type": "string", "maxLength": 150000 },
         "authorBadge": { "type": "string", "enum": ["none", "gold", "silver", "blue"] },
         "text": { "type": "string", "minLength": 1, "maxLength": 280 },
         "bgColor": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "maxLength": 7 },
@@ -220,7 +288,15 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateAccount" },
-      "description": "Owner-only PII (email) and private call preferences."
+      "description": "Owner-only PII (email, verified phone), suspension tracking, and private call preferences."
+    },
+    "/users/{userId}/sharedPhones/{viewerUid}": {
+      "schema": { "$ref": "#/entities/PhoneShareGrant" },
+      "description": "Owner-granted phone visibility records readable only by the owner and granted viewer UID."
+    },
+    "/users/{userId}/pushTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/PushToken" },
+      "description": "Owner-only registered device FCM and Web Push endpoints."
     },
     "/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },

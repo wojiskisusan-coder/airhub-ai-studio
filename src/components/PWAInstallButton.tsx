@@ -66,7 +66,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
                 href={appUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium gradient-brand text-primary-foreground shadow-sm hover:opacity-95 transition"
+                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm transition"
               >
                 <ExternalLink className="w-4 h-4 shrink-0" />
                 <span>Open in New Browser Tab</span>
@@ -103,7 +103,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
         type="button"
         size={compact ? 'sm' : 'default'}
         onClick={() => void install()}
-        className="gradient-brand text-primary-foreground gap-1.5"
+        className="bg-primary hover:bg-primary/90 text-primary-foreground gap-1.5"
         title="Install App"
       >
         <Download className="w-4 h-4 shrink-0" />

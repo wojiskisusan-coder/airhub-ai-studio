@@ -43,7 +43,7 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-5 inline-flex items-center gap-1.5 rounded-lg gradient-brand px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer"
+              className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-primary hover:bg-primary/90 px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Reload AirHub</span>

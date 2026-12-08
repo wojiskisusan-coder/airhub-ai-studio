@@ -34,10 +34,12 @@ import { VerifiedSealSvg } from './VerifiedBadge';
 interface AuthScreenProps {
   firebaseUser: User | null;
   onGoogleSignIn: () => Promise<void>;
+  onGuestSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onProfileCreated: (privateKey: CryptoKey) => void;
   authError: string | null;
   signingIn: boolean;
+  guestNotice?: string | null;
 }
 
 const ACCENT_OPTIONS = [
@@ -51,13 +53,16 @@ const ACCENT_OPTIONS = [
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   firebaseUser,
   onGoogleSignIn,
+  onGuestSignIn,
   onSignOut,
   onProfileCreated,
   authError,
   signingIn,
+  guestNotice,
 }) => {
+  const isGuestAuth = Boolean(firebaseUser?.isAnonymous);
   const initialName = firebaseUser?.displayName || '';
-  const [accountType, setAccountType] = useState<AccountType>('hybrid');
+  const [accountType, setAccountType] = useState<AccountType>(isGuestAuth ? 'personal' : 'hybrid');
   const [displayName, setDisplayName] = useState(initialName);
   const [handle, setHandle] = useState(() =>
     initialName ? normalizeHandle('', initialName) : ''
@@ -78,7 +83,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isSuperAdmin = isSuperAdminEmail(firebaseUser?.email);
+  const isSuperAdmin = !isGuestAuth && isSuperAdminEmail(firebaseUser?.email);
+
+  useEffect(() => {
+    if (isGuestAuth) {
+      setAccountType('personal');
+    }
+  }, [isGuestAuth]);
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -137,20 +148,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       );
       await createUserAccountDocs({
         uid: firebaseUser.uid,
-        email: firebaseUser.email || `${firebaseUser.uid}@users.local`,
+        email: isGuestAuth ? '' : firebaseUser.email || '',
         displayName: trimmedName,
         handle: normalizeHandle(handle, trimmedName),
-        accountType,
+        accountType: isGuestAuth ? 'personal' : accountType,
         role,
-        company: accountType === 'personal' ? '' : company,
-        industry: accountType === 'personal' ? '' : industry,
-        skills: accountType === 'personal' ? [] : skills,
-        website: accountType === 'personal' ? '' : website,
-        openToCollab: accountType !== 'personal' && openToCollab,
+        company: isGuestAuth || accountType === 'personal' ? '' : company,
+        industry: isGuestAuth || accountType === 'personal' ? '' : industry,
+        skills: isGuestAuth || accountType === 'personal' ? [] : skills,
+        website: isGuestAuth || accountType === 'personal' ? '' : website,
+        openToCollab: !isGuestAuth && accountType !== 'personal' && openToCollab,
         location,
         bio,
         avatarUrl,
         accentColor,
+        isGuest: isGuestAuth,
         publicKeyJwk,
         e2eeSyncedKey: syncedKeyJwk,
       });
@@ -166,7 +178,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return (
       <div className="min-h-[100dvh] grid place-items-center p-4 bg-background relative overflow-hidden">
         <div className="absolute inset-0 -z-10 opacity-35 pointer-events-none">
-          <div className="absolute top-0 left-1/4 w-96 h-96 rounded-full blur-3xl gradient-brand" />
+          <div className="absolute top-0 left-1/4 w-96 h-96 rounded-full blur-3xl bg-primary/30" />
           <div className="absolute bottom-0 right-1/4 w-96 h-96 rounded-full blur-3xl bg-primary/40" />
         </div>
 
@@ -176,18 +188,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
           className="w-full max-w-md"
         >
-          <Card className="w-full p-8 liquid-glass shimmer-sweep shadow-2xl">
+          <Card className="w-full p-8 bg-card/95 backdrop-blur-md border border-border shadow-2xl">
             <div className="flex items-center gap-3 mb-1">
               <AirHubLogo className="w-11 h-11 rounded-2xl shadow-lg shadow-primary/20 shrink-0" />
               <h1 className="text-3xl font-bold tracking-tight">
-                Air<span className="text-gradient-brand">Hub</span>
+                Air<span className="text-primary">Hub</span>
               </h1>
             </div>
           <p className="text-sm text-muted-foreground mb-6">
             Encrypted personal &amp; hybrid professional communication.
           </p>
 
-          <div className="rounded-2xl liquid-glass-card p-4 text-xs text-muted-foreground space-y-2 mb-6">
+          <div className="rounded-2xl bg-secondary/50 border border-border p-4 text-xs text-muted-foreground space-y-2 mb-6">
             <p className="text-foreground font-semibold flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-primary" />
               Zero-trust E2EE + Multi-Device Sync
@@ -197,42 +209,64 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </p>
           </div>
 
+          {guestNotice && (
+            <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+              {guestNotice}
+            </div>
+          )}
+
           {authError && (
             <div className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
               {authError}
             </div>
           )}
 
-          <Button
-            variant="outline"
-            className="google-signin-button w-full min-h-[46px]"
-            disabled={signingIn}
-            onClick={() => void onGoogleSignIn()}
-          >
-            {signingIn ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                />
-              </svg>
-            )}
-            <span>{signingIn ? 'Signing in…' : 'Continue with Google'}</span>
-          </Button>
+          <div className="space-y-2.5">
+            <Button
+              variant="outline"
+              className="google-signin-button w-full min-h-[46px]"
+              disabled={signingIn}
+              onClick={() => void onGoogleSignIn()}
+            >
+              {signingIn ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24">
+                  <path
+                    fill="#4285F4"
+                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                  />
+                </svg>
+              )}
+              <span>{signingIn ? 'Signing in…' : 'Continue with Google'}</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full min-h-[46px] font-semibold"
+              disabled={signingIn}
+              onClick={() => void onGuestSignIn()}
+            >
+              <UserIcon className="w-4 h-4 text-primary" />
+              <span>Continue as Guest (2-hour session)</span>
+            </Button>
+          </div>
+          <p className="mt-2.5 text-[11px] text-center text-muted-foreground leading-relaxed">
+            No email or phone needed for Guest access · Connect by UID or @handle once accepted.
+          </p>
           <div className="mt-3 flex justify-center">
             <PWAInstallButton />
           </div>
@@ -245,7 +279,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   return (
     <div className="min-h-[100dvh] grid place-items-center p-4 py-8 bg-background relative overflow-y-auto">
       <div className="fixed inset-0 -z-10 opacity-35 pointer-events-none">
-        <div className="absolute top-0 left-1/4 w-96 h-96 rounded-full blur-3xl gradient-brand" />
+        <div className="absolute top-0 left-1/4 w-96 h-96 rounded-full blur-3xl bg-primary/30" />
         <div className="absolute bottom-0 right-1/4 w-96 h-96 rounded-full blur-3xl bg-primary/40" />
       </div>
 
@@ -255,20 +289,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-xl"
       >
-      <Card className="w-full p-5 sm:p-8 liquid-glass shadow-2xl">
+      <Card className="w-full p-5 sm:p-8 bg-card/95 backdrop-blur-md border border-border shadow-2xl">
         <div className="flex items-center justify-between gap-3 pb-4 border-b border-border/60">
           <div className="flex items-center gap-2.5 min-w-0">
             <AirHubLogo className="w-10 h-10 rounded-xl shrink-0 shadow-md" />
             <div className="min-w-0">
               <h1 className="text-lg font-bold tracking-tight flex items-center gap-1.5">
-                <span>Create Your Profile</span>
+                <span>{isGuestAuth ? 'Guest Profile Setup' : 'Create Your Profile'}</span>
                 {isSuperAdmin && (
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600 dark:text-amber-400">
                     <VerifiedSealSvg tier="gold" className="w-4 h-4" /> Official Gold
                   </span>
                 )}
               </h1>
-              <p className="text-xs text-muted-foreground truncate">{firebaseUser.email}</p>
+              <p className="text-xs text-muted-foreground truncate">
+                {isGuestAuth
+                  ? '2-hour guest session · No email or phone required'
+                  : firebaseUser.email}
+              </p>
             </div>
           </div>
 
@@ -280,49 +318,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             onClick={() => void onSignOut()}
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Sign out</span>
+            <span>{isGuestAuth ? 'Leave Guest' : 'Sign out'}</span>
           </Button>
         </div>
 
         <form onSubmit={handleCreateProfile} className="mt-5 space-y-4">
-          {/* Account Mode Switcher (Feature 1: Hybrid Professional Account Creation) */}
-          <div className="space-y-2">
-            <Label className="text-xs uppercase tracking-wider text-muted-foreground">
-              Account Mode
-            </Label>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'personal', label: 'Personal', sub: 'Private chats', icon: UserIcon },
-                  { id: 'hybrid', label: 'Hybrid Pro', sub: 'Work + social', icon: Briefcase },
-                  { id: 'enterprise', label: 'Enterprise', sub: 'Org & team lead', icon: Building2 },
-                ] as const
-              ).map((opt) => {
-                const Icon = opt.icon;
-                const active = accountType === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setAccountType(opt.id)}
-                    className={`min-h-[56px] rounded-xl border p-2.5 text-left transition-all active:scale-95 cursor-pointer ${
-                      active
-                        ? 'border-primary bg-primary/12 ring-2 ring-primary/30'
-                        : 'border-border/70 bg-secondary/40 hover:bg-secondary/70'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold">
-                      <Icon className="w-3.5 h-3.5 text-primary shrink-0" />
-                      <span className="truncate">{opt.label}</span>
-                    </div>
-                    <div className="text-[10px] text-muted-foreground truncate mt-0.5">
-                      {opt.sub}
-                    </div>
-                  </button>
-                );
-              })}
+          {!isGuestAuth && (
+            <div className="space-y-2">
+              <Label className="text-xs uppercase tracking-wider text-muted-foreground">
+                Account Mode
+              </Label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'personal', label: 'Personal', sub: 'Private chats', icon: UserIcon },
+                    { id: 'hybrid', label: 'Hybrid Pro', sub: 'Work + social', icon: Briefcase },
+                    { id: 'enterprise', label: 'Enterprise', sub: 'Org & team lead', icon: Building2 },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = accountType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAccountType(opt.id)}
+                      className={`min-h-[56px] rounded-xl border p-2.5 text-left transition-all active:scale-95 cursor-pointer ${
+                        active
+                          ? 'border-primary bg-primary/12 ring-2 ring-primary/30'
+                          : 'border-border/70 bg-secondary/40 hover:bg-secondary/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Icon className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span className="truncate">{opt.label}</span>
+                      </div>
+                      <div className="text-[10px] text-muted-foreground truncate mt-0.5">
+                        {opt.sub}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Avatar + Accent */}
           <div className="flex items-center gap-4">
@@ -436,7 +475,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
 
           {accountType !== 'personal' && (
-            <div className="rounded-2xl liquid-glass-card p-3.5 space-y-3">
+            <div className="rounded-2xl bg-secondary/50 border border-border p-3.5 space-y-3">
               <div className="text-xs font-semibold flex items-center gap-1.5 text-primary">
                 <Briefcase className="w-3.5 h-3.5" />
                 <span>Hybrid Professional Workspace Identity</span>
@@ -528,7 +567,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <Button
             type="submit"
             disabled={submitting || !displayName.trim()}
-            className="w-full h-12 gradient-brand text-primary-foreground text-sm font-semibold shimmer-sweep"
+            className="w-full h-12 bg-primary hover:bg-primary/90 text-primary-foreground text-sm font-semibold"
           >
             {submitting ? (
               <Loader2 className="w-4 h-4 animate-spin" />

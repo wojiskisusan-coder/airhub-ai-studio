@@ -5,6 +5,17 @@ import fs from 'fs';
 import crypto from 'crypto';
 import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  authorizePushDispatch,
+  dispatchPushToRecipients,
+  getOrCreateVapidConfig,
+  initPushStore,
+  type PushNotifyBody,
+  registerPushDevice,
+  unregisterPushDevice,
+  verifyFirebaseIdToken,
+  type WebPushSubscriptionPayload,
+} from './serverPush.ts';
 
 interface PendingUpload {
   attachmentId: string;
@@ -24,6 +35,7 @@ interface PendingUpload {
 const PORT = Number(process.env.PORT || 3000);
 const UPLOADS_DIR = path.resolve(process.cwd(), '.relayline-uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+initPushStore(UPLOADS_DIR);
 let isProdStaticMode = false;
 
 function getCurrentAppVersion(): { buildId: string; builtAt: string | null } {
@@ -96,7 +108,7 @@ app.use('/api', (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-chunk-index');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-chunk-index');
   }
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -113,6 +125,8 @@ app.use((req, res, next) => {
   if (
     req.path === '/sw.js' ||
     req.path === '/dev-sw.js' ||
+    req.path === '/sw-notifications.js' ||
+    req.path === '/firebase-messaging-sw.js' ||
     req.path === '/registerSW.js' ||
     req.path === '/manifest.webmanifest' ||
     req.path === '/version.json' ||
@@ -123,7 +137,12 @@ app.use((req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    if (req.path === '/sw.js' || req.path === '/dev-sw.js') {
+    if (
+      req.path === '/sw.js' ||
+      req.path === '/dev-sw.js' ||
+      req.path === '/sw-notifications.js' ||
+      req.path === '/firebase-messaging-sw.js'
+    ) {
       res.setHeader('Service-Worker-Allowed', '/');
     }
   }
@@ -272,6 +291,144 @@ app.get('/api/gifs', async (req, res) => {
     res.json({ items, query: rawQuery });
   } catch {
     res.json({ items: [], query: rawQuery });
+  }
+});
+
+// === Authenticated Push Notification Endpoints (FCM HTTP v1 + Standard Web Push VAPID) ===
+
+app.get('/api/push/vapid-public-key', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  const vapid = getOrCreateVapidConfig();
+  res.json({ publicKey: vapid.publicKey });
+});
+
+app.post('/api/push/register', async (req, res) => {
+  const authResult = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!authResult.user) {
+    res.status(authResult.status).json({ error: authResult.error || 'Unauthorized' });
+    return;
+  }
+
+  const body = req.body as {
+    tokenId?: string;
+    tokenType?: 'fcm' | 'webpush' | 'hybrid';
+    fcmToken?: string;
+    webPushSubscription?: WebPushSubscriptionPayload;
+    platform?: string;
+  };
+
+  const registered = registerPushDevice(authResult.user.uid, body || {});
+  if (!registered.ok) {
+    res.status(400).json({ error: registered.error || 'Invalid push registration payload' });
+    return;
+  }
+
+  res.status(200).json({ ok: true });
+});
+
+app.post('/api/push/unregister', async (req, res) => {
+  const authResult = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!authResult.user) {
+    res.status(authResult.status).json({ error: authResult.error || 'Unauthorized' });
+    return;
+  }
+
+  const tokenId = typeof (req.body as { tokenId?: unknown })?.tokenId === 'string'
+    ? (req.body as { tokenId: string }).tokenId
+    : '';
+  if (!tokenId) {
+    res.status(400).json({ error: 'tokenId is required' });
+    return;
+  }
+
+  const removed = unregisterPushDevice(authResult.user.uid, tokenId);
+  res.status(200).json({ ok: true, removed });
+});
+
+app.post('/api/push/notify', async (req, res) => {
+  const authResult = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!authResult.user || !authResult.idToken) {
+    res.status(authResult.status).json({ error: authResult.error || 'Unauthorized' });
+    return;
+  }
+
+  const body = (req.body || {}) as PushNotifyBody;
+  const authz = await authorizePushDispatch(authResult.user.uid, authResult.idToken, body);
+  if (!authz.ok) {
+    res.status(authz.status).json({ error: authz.error || 'Forbidden' });
+    return;
+  }
+
+  const result = await dispatchPushToRecipients(
+    authResult.user.uid,
+    authz.allowedRecipients,
+    body
+  );
+  res.status(200).json({
+    ok: true,
+    sent: result.sent,
+    pruned: result.pruned,
+    attemptedDevices: result.attemptedDevices,
+  });
+});
+
+app.post('/api/account-suspension-email', async (req, res) => {
+  const authResult = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!authResult.user) {
+    res.status(authResult.status).json({ error: authResult.error || 'Unauthorized' });
+    return;
+  }
+
+  const email = authResult.user.email || '';
+  if (!email || !authResult.user.emailVerified) {
+    res.status(200).json({ ok: true, sent: false, reason: 'no_verified_email' });
+    return;
+  }
+
+  const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+  const mailFrom = (process.env.MAIL_FROM || 'AirHub Security <onboarding@resend.dev>').trim();
+  if (!resendApiKey) {
+    res.status(200).json({ ok: true, sent: false, reason: 'email_provider_not_configured' });
+    return;
+  }
+
+  const rawName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 60) : '';
+  const displayName = rawName || 'AirHub Member';
+
+  try {
+    const emailResp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: mailFrom,
+        to: [email],
+        subject: 'Action Required: Your AirHub account has been suspended',
+        html: `
+          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #0f172a;">
+            <h2 style="margin: 0 0 12px; font-size: 20px;">Your AirHub account is suspended</h2>
+            <p style="margin: 0 0 12px; font-size: 14px; line-height: 1.6;">Hi ${displayName.replace(/[<>&"']/g, '')},</p>
+            <p style="margin: 0 0 12px; font-size: 14px; line-height: 1.6;">
+              To prevent automated spam and protect verified members, all AirHub accounts must verify a phone number via OTP within 3 days of creation.
+            </p>
+            <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6;">
+              Because your account did not verify a phone number within 3 days, messaging and calling have been temporarily suspended. Sign in to AirHub and complete phone OTP verification at any time to restore full access immediately.
+            </p>
+            <p style="margin: 0; font-size: 12px; color: #64748b;">AirHub Account Security</p>
+          </div>
+        `,
+        text: `Hi ${displayName},\n\nYour AirHub account has been temporarily suspended because no phone number was verified within 3 days.\n\nSign in to AirHub and verify your phone number via OTP to restore full messaging and calling access immediately.\n\nAirHub Account Security`,
+      }),
+    });
+    if (!emailResp.ok) {
+      res.status(200).json({ ok: true, sent: false, reason: 'email_dispatch_failed' });
+      return;
+    }
+    res.status(200).json({ ok: true, sent: true });
+  } catch {
+    res.status(200).json({ ok: true, sent: false, reason: 'email_dispatch_error' });
   }
 });
 
@@ -529,6 +686,7 @@ wss.on('connection', (ws) => {
         broadcastAll('presence:update', { onlineAccounts: getOnlineAccountIds() });
       } else if (msg.event === 'typing:state' && meta.accountId) {
         const targetId = typeof msg.payload?.targetId === 'string' ? msg.payload.targetId : null;
+        const activity = msg.payload?.activity === 'recording' ? 'recording' : 'typing';
         const targetIds = Array.isArray(msg.payload?.targetIds)
           ? (msg.payload.targetIds as unknown[]).filter((id): id is string => typeof id === 'string')
           : null;
@@ -539,6 +697,7 @@ wss.on('connection', (ws) => {
             {
               accountId: meta.accountId,
               targetId,
+              activity,
               groupId: typeof msg.payload?.groupId === 'string' ? msg.payload.groupId : null,
             }
           );
@@ -546,11 +705,13 @@ wss.on('connection', (ws) => {
           sendToUsers([targetId], 'typing:state', {
             accountId: meta.accountId,
             targetId,
+            activity,
           });
         } else if (typeof msg.payload?.peerId === 'string') {
           sendToUsers([msg.payload.peerId], 'typing:state', {
             accountId: meta.accountId,
             targetId: null,
+            activity,
           });
         }
       } else if (msg.event === 'rtc:signal' && meta.accountId) {
@@ -585,6 +746,10 @@ wss.on('connection', (ws) => {
             senderId: meta.accountId,
           });
         }
+      } else if (msg.event === 'presence:ping' || msg.event === 'ping') {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ event: 'pong', payload: { ts: Date.now() } }));
+        }
       }
     } catch {
       // ignore invalid frames
@@ -607,7 +772,9 @@ function getStaticContentType(filePath: string): string {
   if (ext === '.svg') return 'image/svg+xml';
   if (ext === '.png') return 'image/png';
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.ico') return 'image/x-icon';
   if (ext === '.webp') return 'image/webp';
+  if (ext === '.mp3') return 'audio/mpeg';
   return 'application/octet-stream';
 }
 

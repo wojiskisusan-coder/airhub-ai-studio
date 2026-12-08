@@ -3,8 +3,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-sans: "Manrope", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Plus Jakarta Sans", "SolaimanLipi", system-ui, sans-serif;
+  --font-sans: "Manrope", "Plus Jakarta Sans", "SolaimanLipi", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -201,15 +201,6 @@
 }
 
 @layer utilities {
-  .gradient-brand {
-    background-image: linear-gradient(135deg, var(--color-primary), var(--color-primary-glow));
-  }
-  .text-gradient-brand {
-    background-image: linear-gradient(135deg, var(--color-primary), var(--color-primary-glow));
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
   .scrollbar-thin::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -226,23 +217,106 @@
     scrollbar-width: none;
   }
 
-  /* Subtle WhatsApp-style SVG doodle wallpaper pattern */
-  .chat-doodle-bg {
-    background-color: var(--chat-canvas);
-    background-image: url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%2364748b' stroke-opacity='0.14' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 28c0-6 5-10 12-10s12 4 12 10-5 10-12 10l-7 4 2-6c-4-2-7-4-7-8z'/%3E%3Ccircle cx='98' cy='24' r='8'/%3E%3Cpath d='M128 16l8 8-8 8-8-8z'/%3E%3Cpath d='M16 86l10-6 4 10-10 6z'/%3E%3Cpath d='M68 72c3-5 11-5 14 0 2 4-2 9-7 13-5-4-9-9-7-13z'/%3E%3Crect x='112' y='64' width='18' height='13' rx='3'/%3E%3Ccircle cx='121' cy='70.5' r='3'/%3E%3Cpath d='M32 132a10 10 0 0 1 16 0'/%3E%3Ccircle cx='40' cy='122' r='3'/%3E%3Cpath d='M86 122l12-6v16l-12-6z'/%3E%3Cpath d='M130 128c0-5 4-9 9-9s9 4 9 9-4 9-9 9-9-4-9-9z'/%3E%3Cpath d='M136 128h6M139 125v6'/%3E%3C/g%3E%3C/svg%3E");
-    background-size: 160px 160px;
-  }
-  .dark .chat-doodle-bg {
-    background-image: url("data:image/svg+xml,%3Csvg width='160' height='160' viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23cbd5e1' stroke-opacity='0.065' stroke-width='1.35' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 28c0-6 5-10 12-10s12 4 12 10-5 10-12 10l-7 4 2-6c-4-2-7-4-7-8z'/%3E%3Ccircle cx='98' cy='24' r='8'/%3E%3Cpath d='M128 16l8 8-8 8-8-8z'/%3E%3Cpath d='M16 86l10-6 4 10-10 6z'/%3E%3Cpath d='M68 72c3-5 11-5 14 0 2 4-2 9-7 13-5-4-9-9-7-13z'/%3E%3Crect x='112' y='64' width='18' height='13' rx='3'/%3E%3Ccircle cx='121' cy='70.5' r='3'/%3E%3Cpath d='M32 132a10 10 0 0 1 16 0'/%3E%3Ccircle cx='40' cy='122' r='3'/%3E%3Cpath d='M86 122l12-6v16l-12-6z'/%3E%3Cpath d='M130 128c0-5 4-9 9-9s9 4 9 9-4 9-9 9-9-4-9-9z'/%3E%3Cpath d='M136 128h6M139 125v6'/%3E%3C/g%3E%3C/svg%3E");
+  [data-bangla-font="priority"] body,
+  .font-bangla {
+    font-family: "SolaimanLipi", "Manrope", "Plus Jakarta Sans", sans-serif;
   }
 
-  /* Proprietary AirHub spatial call backdrop (obsidian slate + radial tier glow, zero doodle cloning) */
+  /* Telegram Web A inspired pattern.svg mask wallpaper over ambient multi-stop gradients */
+  .chat-doodle-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    background-color: var(--chat-bg, var(--chat-canvas));
+    background-image:
+      radial-gradient(62% 48% at 15% 15%, color-mix(in srgb, var(--color-primary) 12%, transparent) 0%, transparent 72%),
+      radial-gradient(55% 45% at 88% 82%, color-mix(in srgb, var(--color-primary-glow) 10%, transparent) 0%, transparent 72%);
+  }
+  .chat-doodle-bg::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-color: var(--doodle-color);
+    -webkit-mask-image: url("./assets/pattern.svg");
+    mask-image: url("./assets/pattern.svg");
+    -webkit-mask-repeat: repeat;
+    mask-repeat: repeat;
+    -webkit-mask-size: 420px auto;
+    mask-size: 420px auto;
+    opacity: 0.9;
+  }
+  .dark .chat-doodle-bg {
+    background-color: var(--chat-bg, var(--chat-canvas));
+    background-image:
+      radial-gradient(62% 48% at 18% 12%, color-mix(in srgb, var(--color-primary) 16%, transparent) 0%, transparent 72%),
+      radial-gradient(55% 45% at 85% 88%, rgba(14, 165, 233, 0.08) 0%, transparent 72%);
+  }
+  .dark .chat-doodle-bg::before {
+    opacity: 0.72;
+  }
+
+  /* Proprietary AirHub spatial & pattern call backdrops */
   .airhub-call-stage {
+    position: relative;
     background-color: #070b12;
     background-image:
-      radial-gradient(65% 45% at 50% 18%, color-mix(in srgb, var(--color-primary) 22%, transparent) 0%, transparent 72%),
-      radial-gradient(55% 40% at 80% 85%, rgba(6, 182, 212, 0.14) 0%, transparent 70%),
-      radial-gradient(45% 35% at 15% 80%, rgba(16, 185, 129, 0.1) 0%, transparent 70%);
+      radial-gradient(65% 45% at 50% 18%, color-mix(in srgb, var(--color-primary) 24%, transparent) 0%, transparent 72%),
+      radial-gradient(55% 40% at 80% 85%, rgba(6, 182, 212, 0.16) 0%, transparent 70%),
+      radial-gradient(45% 35% at 15% 80%, rgba(16, 185, 129, 0.12) 0%, transparent 70%);
+  }
+  .airhub-call-stage[data-call-bg="telegram-pattern"] {
+    background-image:
+      radial-gradient(68% 52% at 22% 16%, color-mix(in srgb, var(--color-primary) 26%, transparent) 0%, transparent 72%),
+      radial-gradient(58% 48% at 82% 84%, rgba(56, 189, 248, 0.16) 0%, transparent 72%),
+      linear-gradient(160deg, #061318 0%, #091322 52%, #0d111d 100%);
+  }
+  .airhub-call-stage[data-call-bg="telegram-pattern"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-color: rgba(255, 255, 255, 0.055);
+    -webkit-mask-image: url("./assets/pattern.svg");
+    mask-image: url("./assets/pattern.svg");
+    -webkit-mask-repeat: repeat;
+    mask-repeat: repeat;
+    -webkit-mask-size: 420px auto;
+    mask-size: 420px auto;
+    z-index: 0;
+  }
+  .airhub-call-stage[data-call-bg="aurora-mesh"] {
+    background-image:
+      radial-gradient(60% 45% at 20% 20%, rgba(37, 99, 235, 0.28) 0%, transparent 72%),
+      radial-gradient(55% 45% at 82% 24%, rgba(20, 184, 166, 0.24) 0%, transparent 70%),
+      radial-gradient(65% 50% at 50% 90%, rgba(139, 92, 246, 0.2) 0%, transparent 75%),
+      linear-gradient(155deg, #050814 0%, #091326 100%);
+  }
+  .airhub-call-stage[data-call-bg="obsidian-grid"] {
+    background-color: #080b12;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+      radial-gradient(60% 45% at 50% 18%, color-mix(in srgb, var(--color-primary) 16%, transparent) 0%, transparent 72%);
+    background-size: 36px 36px, 36px 36px, 100% 100%;
+  }
+
+  @keyframes msgHighlightPulse {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 55%, transparent);
+    }
+    40% {
+      box-shadow: 0 0 0 8px color-mix(in srgb, var(--color-primary) 26%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 0 transparent;
+    }
+  }
+  .msg-highlight-pulse {
+    animation: msgHighlightPulse 1.35s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .typing-dot {
@@ -296,29 +370,6 @@
       transform: translateY(0);
     }
   }
-  .animated-gradient {
-    background: linear-gradient(
-      125deg,
-      var(--color-primary) 0%,
-      color-mix(in srgb, var(--color-primary) 75%, #0ea5e9) 50%,
-      var(--color-primary-glow) 100%
-    );
-    background-size: 200% 200%;
-    animation: gradientShift 10s ease infinite;
-  }
-  @keyframes gradientShift {
-    0%,
-    100% {
-      background-position: 0% 50%;
-    }
-    50% {
-      background-position: 100% 50%;
-    }
-  }
-  .glow-ring {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-primary) 26%, transparent),
-      0 10px 30px -10px color-mix(in srgb, var(--color-primary) 32%, transparent);
-  }
   .pulse-ring::after {
     content: "";
     position: absolute;
@@ -357,30 +408,25 @@
     }
   }
 
-  /* Clean Surface & Glass Utilities for both Light & Dark */
-  .liquid-glass {
-    background: color-mix(in srgb, var(--color-card) 92%, transparent);
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    border-color: var(--color-border);
+  .voice-wave-bar {
+    transform-origin: center;
+    animation: voiceBarPulse 0.9s ease-in-out infinite alternate;
   }
-  .dark .liquid-glass {
-    background: color-mix(in srgb, var(--color-card) 88%, transparent);
-    border-color: var(--color-border);
-  }
-  .liquid-glass-card {
-    background: var(--color-card);
-    border: 1px solid var(--color-border);
-    box-shadow: 0 1px 2px rgba(17, 27, 33, 0.04);
-  }
-  .dark .liquid-glass-card {
-    background: var(--color-secondary);
-    border-color: var(--color-border);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  @keyframes voiceBarPulse {
+    0% {
+      transform: scaleY(0.35);
+      opacity: 0.65;
+    }
+    100% {
+      transform: scaleY(1);
+      opacity: 1;
+    }
   }
 
-  .shimmer-sweep {
-    position: relative;
+  .airhub-emoji-composer[data-placeholder]:empty::before {
+    content: attr(data-placeholder);
+    color: var(--color-muted-foreground);
+    pointer-events: none;
   }
 
   .badge-shimmer-gold {

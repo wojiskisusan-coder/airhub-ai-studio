@@ -6,16 +6,15 @@ interface AirHubLogoProps {
 }
 
 /**
- * Approved AirHub brand emblem matching /public/icon.svg:
- * deep obsidian rounded tile, emerald-to-cyan gradient chat bubble,
- * and integrated zero-trust padlock.
+ * AirHub brand emblem matching /public/icon.svg:
+ * emerald-to-cyan gradient squircle with crisp white speech-wave hub mark.
  */
 export const AirHubLogo: React.FC<AirHubLogoProps> = ({
   className = 'w-10 h-10',
   size,
 }) => {
   const gradId = React.useId();
-  const bgId = React.useId();
+  const glossId = React.useId();
 
   return (
     <svg
@@ -31,51 +30,60 @@ export const AirHubLogo: React.FC<AirHubLogoProps> = ({
       <defs>
         <linearGradient
           id={gradId}
-          x1="0"
-          y1="0"
-          x2="512"
-          y2="512"
+          x1="48"
+          y1="32"
+          x2="464"
+          y2="480"
           gradientUnits="userSpaceOnUse"
         >
           <stop offset="0%" stopColor="#10b981" />
+          <stop offset="52%" stopColor="#0d9488" />
           <stop offset="100%" stopColor="#06b6d4" />
         </linearGradient>
         <linearGradient
-          id={bgId}
-          x1="0"
+          id={glossId}
+          x1="256"
           y1="0"
-          x2="512"
-          y2="512"
+          x2="256"
+          y2="280"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#111827" />
-          <stop offset="100%" stopColor="#0f172a" />
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect width="512" height="512" rx="112" fill={`url(#${bgId})`} />
+      <rect width="512" height="512" rx="116" fill={`url(#${gradId})`} />
       <rect
-        x="20"
-        y="20"
-        width="472"
-        height="472"
-        rx="96"
-        stroke={`url(#${gradId})`}
-        strokeWidth="12"
-        strokeOpacity="0.45"
+        x="14"
+        y="14"
+        width="484"
+        height="484"
+        rx="104"
+        stroke="#ffffff"
+        strokeOpacity="0.24"
+        strokeWidth="8"
       />
       <path
-        d="M256 96C163.2 96 88 164.6 88 249.2c0 39.2 16.2 75 42.8 102.1L112 416l68.4-24.2c23.1 9.5 48.7 14.8 75.6 14.8 92.8 0 168-68.6 168-153.2C424 164.6 348.8 96 256 96z"
-        fill={`url(#${gradId})`}
+        d="M116 14h280c57.4 0 104 46.6 104 104v74C418 232 340 250 256 250S94 232 12 192v-74C12 60.6 58.6 14 116 14z"
+        fill={`url(#${glossId})`}
       />
-      <rect x="200" y="232" width="112" height="92" rx="20" fill="#0f172a" />
       <path
-        d="M222 232v-24c0-18.8 15.2-34 34-34s34 15.2 34 34v24"
-        stroke="#0f172a"
-        strokeWidth="20"
+        d="M256 112c-84 0-152 60.8-152 136 0 34.4 14.3 65.8 38 89.8L124 402l66.2-23.8c20.6 7.6 42.9 11.8 65.8 11.8 84 0 152-60.8 152-136s-68-142-152-142z"
+        fill="#ffffff"
+      />
+      <path
+        d="M196 276c21-24 41-36 60-36s39 12 60 36"
+        stroke="#0d9488"
+        strokeWidth="26"
         strokeLinecap="round"
       />
-      <circle cx="256" cy="272" r="12" fill="#10b981" />
-      <rect x="251" y="276" width="10" height="22" rx="5" fill="#10b981" />
+      <path
+        d="M168 230c29-31 58-46 88-46s59 15 88 46"
+        stroke="#10b981"
+        strokeWidth="26"
+        strokeLinecap="round"
+      />
+      <circle cx="256" cy="306" r="20" fill="#06b6d4" />
     </svg>
   );
 };

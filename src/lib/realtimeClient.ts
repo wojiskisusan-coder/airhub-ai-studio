@@ -3,27 +3,42 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
+  AccountStatus,
   AccountType,
   AvailabilityStatus,
   BADGE_TIER_CONFIG,
   BadgeTier,
+  CallEndReason,
   CallSessionDoc,
   ChatThemeId,
+  ConversationDoc,
+  ConversationRequestStatus,
   DecryptedGroupMessage,
   DecryptedMessage,
+  DEFAULT_GROUP_PERMISSIONS,
   GroupDoc,
   GroupKind,
+  GroupPermissions,
+  GUEST_SESSION_TTL_MS,
+  PHONE_VERIFICATION_GRACE_MS,
+  PhoneShareGrant,
   PublicKeyJwk,
+  ReplyQuote,
   SUPER_ADMIN_EMAIL,
   StatusUpdateDoc,
   SyncedPrivateKeyJwk,
@@ -31,6 +46,7 @@ import {
   UserPublicProfile,
 } from '../types/chat';
 import {
+  auth,
   BLUEPRINT_LIMITS,
   db,
   formatAppError,
@@ -51,6 +67,7 @@ import {
   generateGroupSymmetricKeyBase64,
   importGroupSymmetricAesKey,
 } from './e2ee';
+import { dispatchBackgroundPush } from './fcmClient';
 import {
   getRelayHttpUrl,
   getRelayWsUrl,
@@ -63,12 +80,100 @@ export type RealtimeEventHandler = (event: string, payload: unknown) => void;
 export class RealtimeClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
   private accountId: string | null = null;
   private handlers = new Set<RealtimeEventHandler>();
   private shouldReconnect = true;
   private onlineAccounts = new Set<string>();
   private consecutiveFailures = 0;
   private openedOnce = false;
+  private wasDisconnected = false;
+  private wakeListenersBound = false;
+
+  private clearPongTimeout(): void {
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
+  private probeConnectionOrReconnect(timeoutMs = 4500): void {
+    if (!this.shouldReconnect || !this.accountId) return;
+    if (navigator.onLine === false) return;
+
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      this.consecutiveFailures = 0;
+      this.connect(this.accountId);
+      return;
+    }
+
+    if (this.ws.readyState === WebSocket.OPEN) {
+      const socket = this.ws;
+      this.clearPongTimeout();
+      this.send('presence:ping', { ts: Date.now() });
+      this.pongTimeoutTimer = window.setTimeout(() => {
+        if (this.ws === socket) {
+          // Dead half-open TCP socket after Wi-Fi/cellular handoff — force clean close & reconnect
+          try {
+            socket.close(4000, 'ping-timeout');
+          } catch {
+            // ignore
+          }
+        }
+      }, timeoutMs);
+    }
+  }
+
+  private ensureWakeListeners(): void {
+    if (this.wakeListenersBound || typeof window === 'undefined') return;
+    this.wakeListenersBound = true;
+
+    window.addEventListener('online', () => {
+      this.consecutiveFailures = 0;
+      this.probeConnectionOrReconnect(3500);
+    });
+    window.addEventListener('offline', () => {
+      this.clearPongTimeout();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.probeConnectionOrReconnect(4500);
+      }
+    });
+
+    // React immediately when Android switches between Wi-Fi and mobile data
+    const navConnection = (
+      navigator as Navigator & {
+        connection?: EventTarget;
+      }
+    ).connection;
+    if (navConnection && typeof navConnection.addEventListener === 'function') {
+      navConnection.addEventListener('change', () => {
+        this.consecutiveFailures = 0;
+        this.probeConnectionOrReconnect(3000);
+      });
+    }
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+    }
+    this.heartbeatTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.probeConnectionOrReconnect(8000);
+      }
+    }, 25_000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.clearPongTimeout();
+  }
 
   isConnected(): boolean {
     return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
@@ -82,6 +187,7 @@ export class RealtimeClient {
   connect(accountId?: string): void {
     if (accountId) this.accountId = accountId;
     this.shouldReconnect = true;
+    this.ensureWakeListeners();
 
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       if (this.ws.readyState === WebSocket.OPEN && this.accountId) {
@@ -102,18 +208,27 @@ export class RealtimeClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       openedThisAttempt = true;
+      const isReconnect = this.openedOnce && this.wasDisconnected;
       this.openedOnce = true;
+      this.wasDisconnected = false;
       this.consecutiveFailures = 0;
+      this.startHeartbeat();
       if (this.accountId) {
         this.send('presence:hello', { accountId: this.accountId });
       }
-      this.emitLocal('ws:connected', { connected: true });
+      this.emitLocal('ws:connected', { connected: true, reconnected: isReconnect });
+      if (isReconnect) {
+        this.emitLocal('ws:reconnected', { ts: Date.now() });
+      }
     };
 
     ws.onmessage = (evt) => {
+      this.clearPongTimeout();
       try {
         const parsed = JSON.parse(evt.data as string) as { event: string; payload: unknown };
+        if (parsed.event === 'pong') return;
         if (parsed.event === 'presence:update') {
           const list = (parsed.payload as { onlineAccounts?: unknown })?.onlineAccounts;
           if (Array.isArray(list)) {
@@ -131,7 +246,14 @@ export class RealtimeClient {
     };
 
     ws.onclose = () => {
+      if (this.ws === ws) {
+        this.ws = null;
+      }
+      this.stopHeartbeat();
       this.onlineAccounts.clear();
+      if (this.openedOnce) {
+        this.wasDisconnected = true;
+      }
       this.emitLocal('ws:disconnected', { connected: false });
       if (!this.shouldReconnect) return;
 
@@ -144,9 +266,10 @@ export class RealtimeClient {
         return;
       }
 
-      const delayMs = Math.min(30_000, 1500 * Math.pow(2, Math.min(4, this.consecutiveFailures)));
+      const baseDelay = Math.min(30_000, 1200 * Math.pow(2, Math.min(4, this.consecutiveFailures)));
+      const jitter = Math.floor(Math.random() * 450);
       if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = window.setTimeout(() => this.connect(), delayMs);
+      this.reconnectTimer = window.setTimeout(() => this.connect(), baseDelay + jitter);
     };
   }
 
@@ -182,6 +305,7 @@ export class RealtimeClient {
 
   disconnect(): void {
     this.shouldReconnect = false;
+    this.stopHeartbeat();
     this.onlineAccounts.clear();
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     if (this.ws) {
@@ -213,36 +337,52 @@ function sanitizeSkills(skills?: string[]): string[] {
   return out;
 }
 
+function isLikelyImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|avif|bmp|heic|heif)$/i.test(file.name || '');
+}
+
 async function compressImageToCompactDataUrl(
   file: File,
-  maxLength = BLUEPRINT_LIMITS.AVATAR_URL_MAX
+  maxLength = Math.min(BLUEPRINT_LIMITS.AVATAR_URL_MAX, 120000)
 ): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Invalid image file'));
+      el.onerror = () => reject(new Error('Unable to decode selected image file'));
       el.src = objectUrl;
     });
 
-    const sizes = [40, 32, 28, 24, 20, 16];
+    const natW = img.naturalWidth || img.width || 512;
+    const natH = img.naturalHeight || img.height || 512;
+    const sizes = [512, 384, 256, 192, 128, 96];
     const mimes = ['image/webp', 'image/jpeg'];
-    const qualities = [0.7, 0.5, 0.35, 0.25];
+    const qualities = [0.86, 0.78, 0.68, 0.56, 0.42];
 
     for (const dim of sizes) {
+      const targetDim = Math.min(dim, Math.max(natW, natH, 96));
       const canvas = document.createElement('canvas');
-      canvas.width = dim;
-      canvas.height = dim;
+      canvas.width = targetDim;
+      canvas.height = targetDim;
       const ctx = canvas.getContext('2d');
       if (!ctx) continue;
 
-      const minSide = Math.min(img.width, img.height);
-      const sx = Math.max(0, (img.width - minSide) / 2);
-      const sy = Math.max(0, (img.height - minSide) / 2);
-      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, dim, dim);
+      const minSide = Math.min(natW, natH);
+      const sx = Math.max(0, (natW - minSide) / 2);
+      const sy = Math.max(0, (natH - minSide) / 2);
 
       for (const mime of mimes) {
+        ctx.clearRect(0, 0, targetDim, targetDim);
+        if (mime === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetDim, targetDim);
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, targetDim, targetDim);
+
         for (const q of qualities) {
           const dataUrl = canvas.toDataURL(mime, q);
           if (dataUrl.startsWith(`data:${mime}`) && dataUrl.length <= maxLength) {
@@ -251,44 +391,50 @@ async function compressImageToCompactDataUrl(
         }
       }
     }
-    throw new Error('Image is too complex for serverless avatar storage. Connect VITE_RELAY_URL for HD avatars.');
+    throw new Error('Unable to optimize image for storage. Please choose a JPEG, PNG, or WebP photo.');
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
 }
 
 export async function uploadCustomAvatar(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please select an image file');
+  if (!isLikelyImageFile(file)) {
+    throw new Error('Please select a valid image file (PNG, JPG, WebP, or GIF)');
   }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('Image must be under 5 MB');
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Image must be under 12 MB');
   }
 
-  try {
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    const res = await fetch(getRelayHttpUrl('/api/avatars'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dataBase64: bytesToBase64(bytes),
-        mimeType: file.type || 'image/png',
-        fileName: file.name,
-      }),
-    });
-    const ct = res.headers.get('content-type') || '';
-    if (res.ok && ct.includes('application/json')) {
-      const data = (await res.json()) as { avatarUrl?: string };
-      if (data.avatarUrl) {
-        return data.avatarUrl;
+  // Only attempt relay disk upload when an explicit persistent relay is configured;
+  // otherwise store an optimized HD WebP/JPEG data URL synced natively in Firestore across all servers/devices.
+  if (hasExternalRelay()) {
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (bytes.byteLength <= 4.5 * 1024 * 1024) {
+        const res = await fetch(getRelayHttpUrl('/api/avatars'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dataBase64: bytesToBase64(bytes),
+            mimeType: file.type || 'image/png',
+            fileName: file.name || 'avatar.png',
+          }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = (await res.json()) as { avatarUrl?: string };
+          if (data.avatarUrl) {
+            return data.avatarUrl;
+          }
+        }
       }
+    } catch {
+      // Fall back seamlessly to optimized Firestore HD data URL
     }
-  } catch {
-    // Static serverless host (e.g. Vercel without external Relay) falls back below
   }
 
-  return compressImageToCompactDataUrl(file, BLUEPRINT_LIMITS.AVATAR_URL_MAX);
+  return compressImageToCompactDataUrl(file);
 }
 
 export async function createUserAccountDocs(params: {
@@ -309,6 +455,9 @@ export async function createUserAccountDocs(params: {
   accentColor: string;
   publicKeyJwk: PublicKeyJwk;
   e2eeSyncedKey?: SyncedPrivateKeyJwk;
+  isGuest?: boolean;
+  phoneNumber?: string;
+  phoneVerified?: boolean;
 }): Promise<void> {
   const cleanName = params.displayName.trim().slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX);
   if (!cleanName) throw new Error('Display name is required');
@@ -316,7 +465,10 @@ export async function createUserAccountDocs(params: {
   const cleanAccent = BLUEPRINT_LIMITS.ACCENT_COLOR_PATTERN.test(params.accentColor)
     ? params.accentColor
     : '#2563EB';
-  const superAdmin = isSuperAdminEmail(params.email);
+  const superAdmin = !params.isGuest && isSuperAdminEmail(params.email);
+  const nowMs = Date.now();
+  const isGuest = Boolean(params.isGuest);
+  const phoneVerified = !isGuest && Boolean(params.phoneVerified && params.phoneNumber);
 
   const publicDoc: Record<string, unknown> = {
     uid: params.uid,
@@ -333,11 +485,18 @@ export async function createUserAccountDocs(params: {
     bio: params.bio.trim().slice(0, BLUEPRINT_LIMITS.BIO_MAX),
     availability: 'available' as AvailabilityStatus,
     accentColor: cleanAccent,
+    isGuest,
+    phoneVerified,
+    accountStatus: 'active' as AccountStatus,
     publicKeyJwk: params.publicKeyJwk,
     publicKeyHistory: dedupePublicKeys([params.publicKeyJwk]),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (isGuest) {
+    publicDoc.guestExpiresAtMs = nowMs + GUEST_SESSION_TTL_MS;
+  }
 
   if (superAdmin) {
     publicDoc.verifiedBadge = 'gold';
@@ -359,12 +518,20 @@ export async function createUserAccountDocs(params: {
   const privatePath = `users/${params.uid}/private/settings`;
   const privateDoc: Record<string, unknown> = {
     uid: params.uid,
-    email: params.email.trim().slice(0, BLUEPRINT_LIMITS.EMAIL_MAX),
+    email: isGuest ? '' : params.email.trim().slice(0, BLUEPRINT_LIMITS.EMAIL_MAX),
+    accountStatus: 'active' as AccountStatus,
     relayOnlyMode: false,
     autoReconnect: true,
     chatTheme: 'slate' as ChatThemeId,
     updatedAt: serverTimestamp(),
   };
+  if (!isGuest) {
+    privateDoc.phoneDeadlineAtMs = nowMs + PHONE_VERIFICATION_GRACE_MS;
+    if (phoneVerified && params.phoneNumber) {
+      privateDoc.phoneNumber = params.phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+      privateDoc.phoneVerifiedAtMs = nowMs;
+    }
+  }
   if (params.e2eeSyncedKey) {
     privateDoc.e2eeSyncedKey = params.e2eeSyncedKey;
     privateDoc.e2eeKeyHistory = dedupeSyncedPrivateKeys([params.e2eeSyncedKey]);
@@ -441,9 +608,13 @@ export async function updateUserProfileDocs(
     updatedAt: serverTimestamp(),
   };
 
-  const nextAvatar = patch.avatarUrl !== undefined ? patch.avatarUrl : profile.avatarUrl;
-  if (nextAvatar && nextAvatar.trim()) {
-    updatePayload.avatarUrl = nextAvatar.trim().slice(0, BLUEPRINT_LIMITS.AVATAR_URL_MAX);
+  if (patch.avatarUrl === '') {
+    updatePayload.avatarUrl = deleteField();
+  } else {
+    const nextAvatar = patch.avatarUrl !== undefined ? patch.avatarUrl : profile.avatarUrl;
+    if (nextAvatar && nextAvatar.trim()) {
+      updatePayload.avatarUrl = nextAvatar.trim().slice(0, BLUEPRINT_LIMITS.AVATAR_URL_MAX);
+    }
   }
 
   const userPath = `users/${uid}`;
@@ -578,18 +749,488 @@ export async function updateUserChatTheme(
   }
 }
 
+const E2EE_ENVELOPE_PREFIX = '::airhub_v2::';
+
+export function encodeEncryptedEnvelope(text: string, replyTo?: ReplyQuote): string {
+  if (!replyTo) return text;
+  const payload = {
+    v: 2,
+    text,
+    replyTo: {
+      id: replyTo.id.slice(0, 128),
+      senderName: replyTo.senderName.slice(0, 60),
+      snippet: replyTo.snippet.slice(0, 160),
+    },
+  };
+  return `${E2EE_ENVELOPE_PREFIX}${JSON.stringify(payload)}`;
+}
+
+export function decodeEncryptedEnvelope(rawPlain: string): {
+  text: string;
+  replyTo?: ReplyQuote;
+} {
+  if (!rawPlain || !rawPlain.startsWith(E2EE_ENVELOPE_PREFIX)) {
+    return { text: rawPlain };
+  }
+  try {
+    const parsed = JSON.parse(rawPlain.slice(E2EE_ENVELOPE_PREFIX.length)) as {
+      v?: number;
+      text?: unknown;
+      replyTo?: { id?: unknown; senderName?: unknown; snippet?: unknown };
+    };
+    const text = typeof parsed.text === 'string' ? parsed.text : '';
+    const replyTo =
+      parsed.replyTo &&
+      typeof parsed.replyTo.id === 'string' &&
+      typeof parsed.replyTo.senderName === 'string'
+        ? {
+            id: parsed.replyTo.id,
+            senderName: parsed.replyTo.senderName,
+            snippet: typeof parsed.replyTo.snippet === 'string' ? parsed.replyTo.snippet : '',
+          }
+        : undefined;
+    return { text, replyTo };
+  } catch {
+    return { text: rawPlain };
+  }
+}
+
+export async function lookupUserByUidOrHandle(
+  rawQuery: string
+): Promise<UserPublicProfile | null> {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+
+  const cleanUid = trimmed.replace(/^@+/, '');
+  if (!trimmed.startsWith('@') && BLUEPRINT_LIMITS.UID_PATTERN.test(cleanUid)) {
+    try {
+      const uidSnap = await getDoc(doc(db, 'users', cleanUid));
+      if (uidSnap.exists()) {
+        return uidSnap.data() as UserPublicProfile;
+      }
+    } catch {
+      // continue to handle query
+    }
+  }
+
+  const handleCandidate = trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
+  const candidates = Array.from(
+    new Set([handleCandidate, handleCandidate.toLowerCase()])
+  ).filter((h) => BLUEPRINT_LIMITS.HANDLE_PATTERN.test(h));
+
+  for (const h of candidates) {
+    try {
+      const snap = await getDocs(query(collection(db, 'users'), where('handle', '==', h), limit(2)));
+      if (!snap.empty) {
+        return snap.docs[0].data() as UserPublicProfile;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // Case-insensitive handle fallback within bounded limit(50)
+  try {
+    const batch = await getDocs(query(collection(db, 'users'), limit(50)));
+    const targetLower = handleCandidate.toLowerCase();
+    for (const d of batch.docs) {
+      const u = d.data() as UserPublicProfile;
+      if (u.handle?.toLowerCase() === targetLower || u.uid === cleanUid) {
+        return u;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+export async function fetchUsersByIds(uids: string[]): Promise<UserPublicProfile[]> {
+  const unique = Array.from(new Set(uids.filter((id) => BLUEPRINT_LIMITS.UID_PATTERN.test(id))));
+  if (unique.length === 0) return [];
+  const results = await Promise.all(
+    unique.map(async (uid) => {
+      try {
+        const snap = await getDoc(doc(db, 'users', uid));
+        return snap.exists() ? (snap.data() as UserPublicProfile) : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  return results.filter((u): u is UserPublicProfile => Boolean(u));
+}
+
+export function getConversationAccessState(
+  conv: ConversationDoc | undefined | null,
+  myUid: string,
+  myIsGuest: boolean,
+  peer: UserPublicProfile | undefined | null
+): {
+  isUnverified: boolean;
+  isPendingIncoming: boolean;
+  isPendingOutgoing: boolean;
+  isDeclined: boolean;
+  canSendMessages: boolean;
+  canCall: boolean;
+  needsRequestFirst: boolean;
+  peerHasBadge: boolean;
+} {
+  const peerHasBadge = Boolean(peer?.verifiedBadge && peer.verifiedBadge !== 'none');
+  const status = conv?.requestStatus;
+  const messageCount = typeof conv?.messageCount === 'number' ? conv.messageCount : 0;
+
+  if (!conv) {
+    return {
+      isUnverified: true,
+      isPendingIncoming: false,
+      isPendingOutgoing: false,
+      isDeclined: false,
+      canSendMessages: false,
+      canCall: false,
+      needsRequestFirst: true,
+      peerHasBadge,
+    };
+  }
+
+  // Legacy conversations (created prior to requestStatus) remain accepted/verified
+  if (conv && status === undefined) {
+    return {
+      isUnverified: false,
+      isPendingIncoming: false,
+      isPendingOutgoing: false,
+      isDeclined: false,
+      canSendMessages: true,
+      canCall: true,
+      needsRequestFirst: false,
+      peerHasBadge,
+    };
+  }
+
+  if (conv && (status === 'accepted' || messageCount >= 2)) {
+    return {
+      isUnverified: false,
+      isPendingIncoming: false,
+      isPendingOutgoing: false,
+      isDeclined: false,
+      canSendMessages: true,
+      canCall: true,
+      needsRequestFirst: false,
+      peerHasBadge,
+    };
+  }
+
+  if (status === 'declined') {
+    return {
+      isUnverified: true,
+      isPendingIncoming: false,
+      isPendingOutgoing: conv?.requesterId === myUid,
+      isDeclined: true,
+      canSendMessages: false,
+      canCall: false,
+      needsRequestFirst: true,
+      peerHasBadge,
+    };
+  }
+
+  const isPendingIncoming = Boolean(conv && status === 'pending' && conv.recipientId === myUid);
+  const isPendingOutgoing = Boolean(conv && status === 'pending' && conv.requesterId === myUid);
+
+  // Guests cannot message or call anyone until the recipient explicitly accepts their request.
+  // Nobody can message or call a Verified/Premium-badged user until the badged user accepts or >= 2 messages were talked.
+  const recipientAccepted = status === 'accepted';
+  const isRecipientSelf = Boolean(conv && conv.recipientId === myUid);
+
+  let canSendMessages = true;
+  if (myIsGuest && !recipientAccepted) {
+    canSendMessages = false;
+  } else if (peerHasBadge && !recipientAccepted && !isRecipientSelf && messageCount < 2) {
+    canSendMessages = false;
+  }
+
+  const canCall = Boolean(conv && (recipientAccepted || messageCount >= 2));
+
+  return {
+    isUnverified: true,
+    isPendingIncoming,
+    isPendingOutgoing,
+    isDeclined: false,
+    canSendMessages,
+    canCall,
+    needsRequestFirst: !canSendMessages,
+    peerHasBadge,
+  };
+}
+
+export async function sendConversationRequest(
+  myProfile: UserPublicProfile,
+  peer: UserPublicProfile
+): Promise<ConversationDoc> {
+  const convId = makeConversationId(myProfile.uid, peer.uid);
+  const [participantA, participantB] = [myProfile.uid, peer.uid].sort();
+  const convRef = doc(db, 'conversations', convId);
+  const convPath = `conversations/${convId}`;
+  const preview = `${myProfile.displayName.split(' ')[0]} sent a message request`.slice(
+    0,
+    BLUEPRINT_LIMITS.LAST_PREVIEW_MAX
+  );
+
+  try {
+    let resultDoc: ConversationDoc | null = null;
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(convRef);
+      if (!snap.exists()) {
+        const docData: Record<string, unknown> = {
+          id: convId,
+          participantA,
+          participantB,
+          participants: [participantA, participantB],
+          lastMessagePreview: preview,
+          requestStatus: 'pending' as ConversationRequestStatus,
+          requesterId: myProfile.uid,
+          recipientId: peer.uid,
+          messageCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        tx.set(convRef, docData);
+        resultDoc = {
+          ...(docData as unknown as ConversationDoc),
+          createdAt: null,
+          updatedAt: null,
+        };
+      } else {
+        const existing = snap.data() as ConversationDoc;
+        if (existing.requestStatus === 'declined' && existing.requesterId === myProfile.uid) {
+          tx.update(convRef, {
+            requestStatus: 'pending' as ConversationRequestStatus,
+            lastMessagePreview: preview,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        resultDoc = existing;
+      }
+    });
+
+    void dispatchBackgroundPush({
+      kind: 'message',
+      eventType: 'msg:new',
+      eventId: `req_${convId}_${Date.now()}`,
+      conversationId: convId,
+      recipientUids: [peer.uid],
+      senderDisplayName: `${myProfile.displayName} (Message Request)`,
+    });
+
+    return (
+      resultDoc || {
+        id: convId,
+        participantA,
+        participantB,
+        participants: [participantA, participantB],
+        lastMessagePreview: preview,
+        requestStatus: 'pending',
+        requesterId: myProfile.uid,
+        recipientId: peer.uid,
+        messageCount: 0,
+      }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, convPath);
+  }
+}
+
+export async function respondToConversationRequest(
+  myUid: string,
+  peerUid: string,
+  decision: 'accepted' | 'declined'
+): Promise<void> {
+  const convId = makeConversationId(myUid, peerUid);
+  const convPath = `conversations/${convId}`;
+  const updateData: Record<string, unknown> = {
+    requestStatus: decision,
+    lastMessagePreview: decision === 'accepted' ? 'Request accepted · Start chatting' : 'Message request declined',
+    updatedAt: serverTimestamp(),
+  };
+  if (decision === 'accepted') {
+    updateData.acceptedAtMs = Date.now();
+  }
+  try {
+    await updateDoc(doc(db, 'conversations', convId), updateData);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, convPath);
+  }
+}
+
+export async function recordPhoneVerifiedSuccess(
+  uid: string,
+  phoneNumber: string
+): Promise<void> {
+  const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+      phoneNumber: cleanPhone,
+      phoneVerifiedAtMs: nowMs,
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/private/settings`);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      phoneVerified: true,
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function backfillPhoneDeadlineIfMissing(
+  uid: string,
+  deadlineAtMs: number
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+      phoneDeadlineAtMs: deadlineAtMs,
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function markAccountSuspendedAndNotifyEmail(
+  uid: string,
+  displayName: string,
+  privateSettings: UserPrivateAccount | null
+): Promise<boolean> {
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+      accountStatus: 'suspended' as AccountStatus,
+      suspendedAtMs: privateSettings?.suspendedAtMs || nowMs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore concurrent updates
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      accountStatus: 'suspended' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore
+  }
+
+  if (privateSettings?.suspensionEmailSentAtMs) {
+    return false;
+  }
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!idToken) return false;
+    const resp = await fetch(getRelayHttpUrl('/api/account-suspension-email'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ displayName }),
+    });
+    if (resp.ok) {
+      await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+        suspensionEmailSentAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      const data = (await resp.json().catch(() => ({}))) as { sent?: boolean };
+      return Boolean(data.sent);
+    }
+  } catch {
+    // non-fatal
+  }
+  return false;
+}
+
+export async function grantPhoneShare(
+  ownerUid: string,
+  viewerUid: string,
+  phoneNumber: string
+): Promise<void> {
+  const grantPath = `users/${ownerUid}/sharedPhones/${viewerUid}`;
+  const cleanPhone = phoneNumber.trim().slice(0, BLUEPRINT_LIMITS.PHONE_MAX);
+  const payload: PhoneShareGrant = {
+    id: viewerUid,
+    ownerId: ownerUid,
+    viewerUid,
+    phoneNumber: cleanPhone,
+    grantedAtMs: Date.now(),
+    updatedAt: null,
+  };
+  try {
+    await setDoc(doc(db, 'users', ownerUid, 'sharedPhones', viewerUid), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, grantPath);
+  }
+}
+
+export async function revokePhoneShare(ownerUid: string, viewerUid: string): Promise<void> {
+  const grantPath = `users/${ownerUid}/sharedPhones/${viewerUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', ownerUid, 'sharedPhones', viewerUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, grantPath);
+  }
+}
+
+export async function upgradeGuestProfileToStandard(
+  uid: string,
+  email: string
+): Promise<void> {
+  const nowMs = Date.now();
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      isGuest: false,
+      guestExpiresAtMs: deleteField(),
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+      email: email.trim().slice(0, BLUEPRINT_LIMITS.EMAIL_MAX),
+      phoneDeadlineAtMs: nowMs + PHONE_VERIFICATION_GRACE_MS,
+      accountStatus: 'active' as AccountStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/private/settings`);
+  }
+}
+
 async function ensureConversationDoc(
   myUid: string,
   peerUid: string,
   preview: string,
-  clearSenderTyping = false
+  incrementMessageCount = false
 ): Promise<string> {
   const convId = makeConversationId(myUid, peerUid);
   const [participantA, participantB] = [myUid, peerUid].sort();
   const convRef = doc(db, 'conversations', convId);
   const convPath = `conversations/${convId}`;
   const cleanPreview = preview.slice(0, BLUEPRINT_LIMITS.LAST_PREVIEW_MAX);
-  const myTypingField = participantA === myUid ? 'typingAUntil' : 'typingBUntil';
 
   try {
     await runTransaction(db, async (tx) => {
@@ -601,16 +1242,30 @@ async function ensureConversationDoc(
           participantB,
           participants: [participantA, participantB],
           lastMessagePreview: cleanPreview,
+          requestStatus: 'pending' as ConversationRequestStatus,
+          requesterId: myUid,
+          recipientId: peerUid,
+          messageCount: incrementMessageCount ? 1 : 0,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } else {
+        const existing = snap.data() as ConversationDoc;
+        const currentCount = typeof existing.messageCount === 'number' ? existing.messageCount : 0;
+        const nextCount = incrementMessageCount ? currentCount + 1 : currentCount;
         const updateData: Record<string, unknown> = {
           lastMessagePreview: cleanPreview,
           updatedAt: serverTimestamp(),
         };
-        if (clearSenderTyping) {
-          updateData[myTypingField] = 0;
+        if (incrementMessageCount) {
+          updateData.messageCount = nextCount;
+          if (
+            existing.requestStatus === 'pending' &&
+            (existing.recipientId === myUid || nextCount >= 2)
+          ) {
+            updateData.requestStatus = 'accepted' as ConversationRequestStatus;
+            updateData.acceptedAtMs = Date.now();
+          }
         }
         tx.update(convRef, updateData);
       }
@@ -625,34 +1280,31 @@ async function ensureConversationDoc(
 export async function sendTypingStateFirestore(
   myUid: string,
   peerUid: string,
-  isTyping: boolean
+  isActive: boolean,
+  activity: 'typing' | 'recording' = 'typing'
 ): Promise<void> {
   const convId = makeConversationId(myUid, peerUid);
   const [participantA, participantB] = [myUid, peerUid].sort();
-  const myTypingField = participantA === myUid ? 'typingAUntil' : 'typingBUntil';
-  const untilMs = isTyping ? Date.now() + 5500 : 0;
+  const fieldName =
+    activity === 'recording'
+      ? participantA === myUid
+        ? 'recordingAUntil'
+        : 'recordingBUntil'
+      : participantA === myUid
+      ? 'typingAUntil'
+      : 'typingBUntil';
+  const untilMs = isActive ? Date.now() + (activity === 'recording' ? 9000 : 5500) : 0;
   const convRef = doc(db, 'conversations', convId);
 
   try {
     const snap = await getDoc(convRef);
     if (!snap.exists()) {
-      if (!isTyping) return;
-      await setDoc(convRef, {
-        id: convId,
-        participantA,
-        participantB,
-        participants: [participantA, participantB],
-        lastMessagePreview: 'Encrypted chat',
-        [myTypingField]: untilMs,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(convRef, {
-        [myTypingField]: untilMs,
-        updatedAt: serverTimestamp(),
-      });
+      return;
     }
+    await updateDoc(convRef, {
+      [fieldName]: untilMs,
+      updatedAt: serverTimestamp(),
+    });
   } catch {
     // Non-fatal fallback alongside WebSocket typing:state
   }
@@ -660,10 +1312,13 @@ export async function sendTypingStateFirestore(
 
 export async function sendEncryptedTextMessage(params: {
   myUid: string;
+  myDisplayName?: string;
   myPublicKeyX?: string;
   peer: UserPublicProfile;
   myPrivateKey: CryptoKey;
   text: string;
+  replyTo?: ReplyQuote;
+  forwardedFrom?: string;
 }): Promise<void> {
   const trimmed = params.text.trim();
   if (!trimmed) return;
@@ -683,7 +1338,10 @@ export async function sendEncryptedTextMessage(params: {
     params.peer.publicKeyJwk,
     `${convId}:${myTag}:${params.peer.publicKeyJwk.x}`
   );
-  const { ciphertext, iv } = await encryptText(aesKey, trimmed);
+  const { ciphertext, iv } = await encryptText(
+    aesKey,
+    encodeEncryptedEnvelope(trimmed, params.replyTo)
+  );
 
   if (ciphertext.length > BLUEPRINT_LIMITS.CIPHERTEXT_MAX) {
     throw new Error('Encrypted payload too large');
@@ -705,10 +1363,82 @@ export async function sendEncryptedTextMessage(params: {
   if (params.myPublicKeyX) {
     msgDoc.senderKeyX = params.myPublicKeyX.slice(0, 128);
   }
+  if (params.forwardedFrom && params.forwardedFrom.trim()) {
+    msgDoc.forwardedFrom = params.forwardedFrom.trim().slice(0, 80);
+  }
   try {
     await setDoc(doc(db, 'conversations', convId, 'messages', msgId), msgDoc);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, msgPath);
+  }
+
+  // Never include plaintext E2EE message content in push payloads
+  void dispatchBackgroundPush({
+    kind: 'message',
+    eventType: 'msg:new',
+    eventId: msgId,
+    conversationId: convId,
+    recipientUids: [params.peer.uid],
+    senderDisplayName: params.myDisplayName || 'AirHub Contact',
+  });
+}
+
+export async function editConversationMessage(params: {
+  myUid: string;
+  myPublicKeyX?: string;
+  peer: UserPublicProfile;
+  myPrivateKey: CryptoKey;
+  messageId: string;
+  nextText: string;
+  replyTo?: ReplyQuote;
+}): Promise<void> {
+  const trimmed = params.nextText.trim();
+  if (!trimmed) throw new Error('Edited message cannot be empty');
+  if (trimmed.length > 8000) throw new Error('Message exceeds maximum allowed length');
+
+  const convId = makeConversationId(params.myUid, params.peer.uid);
+  const myTag = params.myPublicKeyX || 'active';
+  const aesKey = await deriveConversationAesKey(
+    params.myPrivateKey,
+    params.peer.publicKeyJwk,
+    `${convId}:${myTag}:${params.peer.publicKeyJwk.x}`
+  );
+  const { ciphertext, iv } = await encryptText(
+    aesKey,
+    encodeEncryptedEnvelope(trimmed, params.replyTo)
+  );
+  const msgPath = `conversations/${convId}/messages/${params.messageId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', convId, 'messages', params.messageId), {
+      ciphertext,
+      iv,
+      editedAtMs: Date.now(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, msgPath);
+  }
+}
+
+export async function toggleConversationPin(params: {
+  myUid: string;
+  peerUid: string;
+  messageId: string | null;
+  preview?: string;
+}): Promise<void> {
+  const convId = makeConversationId(params.myUid, params.peerUid);
+  const convPath = `conversations/${convId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', convId), {
+      pinnedMessageId: params.messageId ? params.messageId.slice(0, 128) : deleteField(),
+      pinnedPreview:
+        params.messageId && params.preview
+          ? params.preview.trim().slice(0, 140)
+          : deleteField(),
+      pinnedByUid: params.messageId ? params.myUid.slice(0, 128) : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, convPath);
   }
 }
 
@@ -719,6 +1449,7 @@ export interface SendEncryptedAttachmentParams {
   peer: UserPublicProfile;
   myPrivateKey: CryptoKey;
   caption?: string;
+  replyTo?: ReplyQuote;
   signal?: AbortSignal;
   onOptimisticStart: (pendingMsg: DecryptedMessage) => void;
   onLocalProgress?: (
@@ -750,6 +1481,7 @@ export async function sendEncryptedAttachmentWithProgress({
   peer,
   myPrivateKey,
   caption = '',
+  replyTo,
   signal,
   onOptimisticStart,
   onLocalProgress,
@@ -773,6 +1505,7 @@ export async function sendEncryptedAttachmentWithProgress({
     senderId: myUid,
     recipientId: peer.uid,
     text: caption.trim(),
+    replyTo,
     encrypted: true,
     createdAtMs: startedAt,
     attachment: {
@@ -831,9 +1564,12 @@ export async function sendEncryptedAttachmentWithProgress({
       peer.publicKeyJwk,
       `${conversationId}:${myTag}:${peer.publicKeyJwk.x}`
     );
-    const { ciphertext, iv } = await encryptText(aesKey, caption.trim());
+    const { ciphertext, iv } = await encryptText(
+      aesKey,
+      encodeEncryptedEnvelope(caption.trim(), replyTo)
+    );
 
-    await ensureConversationDoc(myUid, peer.uid, 'Encrypted attachment');
+    await ensureConversationDoc(myUid, peer.uid, 'Encrypted attachment', true);
     const msgPath = `conversations/${conversationId}/messages/${messageId}`;
     const msgPayload: Record<string, unknown> = {
       id: messageId,
@@ -1145,6 +1881,10 @@ export async function createGroupOrCommunity(params: {
     isPublic,
     lastMessagePreview: params.kind === 'community' ? 'Community launched' : 'Group created',
     groupKey,
+    permissions: DEFAULT_GROUP_PERMISSIONS,
+    slowModeSec: 0,
+    restrictedMemberIds: [],
+    bannedIds: [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1177,12 +1917,32 @@ export async function updateGroupProfileDoc(
     memberIds?: string[];
     adminIds?: string[];
     isPublic?: boolean;
+    permissions?: GroupPermissions;
+    slowModeSec?: number;
+    restrictedMemberIds?: string[];
+    bannedIds?: string[];
   }
 ): Promise<void> {
   const cleanName = (patch.name ?? group.name).trim().slice(0, BLUEPRINT_LIMITS.GROUP_NAME_MAX);
   if (!cleanName) throw new Error('Group name is required');
-  const nextMembers = Array.from(new Set([group.ownerId, ...(patch.memberIds ?? group.memberIds)])).slice(0, 250);
-  const nextAdmins = Array.from(new Set([group.ownerId, ...(patch.adminIds ?? group.adminIds)])).slice(0, 20);
+  const nextBanned = Array.from(
+    new Set((patch.bannedIds ?? group.bannedIds ?? []).filter((id) => id && id !== group.ownerId))
+  ).slice(0, 250);
+  const bannedSet = new Set(nextBanned);
+  const nextMembers = Array.from(
+    new Set([group.ownerId, ...(patch.memberIds ?? group.memberIds).filter((id) => !bannedSet.has(id))])
+  ).slice(0, 250);
+  const memberSet = new Set(nextMembers);
+  const nextAdmins = Array.from(
+    new Set([group.ownerId, ...(patch.adminIds ?? group.adminIds).filter((id) => memberSet.has(id))])
+  ).slice(0, 20);
+  const nextRestricted = Array.from(
+    new Set((patch.restrictedMemberIds ?? group.restrictedMemberIds ?? []).filter((id) => id !== group.ownerId && memberSet.has(id)))
+  ).slice(0, 250);
+  const nextSlowMode = Math.max(
+    0,
+    Math.min(3600, Math.round(patch.slowModeSec ?? group.slowModeSec ?? 0))
+  );
 
   const payload: Record<string, unknown> = {
     name: cleanName,
@@ -1195,18 +1955,125 @@ export async function updateGroupProfileDoc(
     memberIds: nextMembers,
     adminIds: nextAdmins,
     isPublic: patch.isPublic ?? group.isPublic,
+    permissions: patch.permissions ?? group.permissions ?? DEFAULT_GROUP_PERMISSIONS,
+    slowModeSec: nextSlowMode,
+    restrictedMemberIds: nextRestricted,
+    bannedIds: nextBanned,
     updatedAt: serverTimestamp(),
   };
 
-  const nextPhoto = patch.photoUrl !== undefined ? patch.photoUrl : group.photoUrl;
-  if (nextPhoto && nextPhoto.trim()) {
-    payload.photoUrl = nextPhoto.trim().slice(0, BLUEPRINT_LIMITS.AVATAR_URL_MAX);
+  if (patch.photoUrl === '') {
+    payload.photoUrl = deleteField();
+  } else {
+    const nextPhoto = patch.photoUrl !== undefined ? patch.photoUrl : group.photoUrl;
+    if (nextPhoto && nextPhoto.trim()) {
+      payload.photoUrl = nextPhoto.trim().slice(0, BLUEPRINT_LIMITS.AVATAR_URL_MAX);
+    }
   }
 
   try {
     await updateDoc(doc(db, 'groups', group.id), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `groups/${group.id}`);
+  }
+}
+
+export async function transferGroupOwnership(
+  group: GroupDoc,
+  newOwnerId: string
+): Promise<void> {
+  if (!newOwnerId || newOwnerId === group.ownerId) {
+    throw new Error('Select a different member to transfer ownership');
+  }
+  if (!group.memberIds.includes(newOwnerId)) {
+    throw new Error('New owner must already be a member');
+  }
+  const nextAdmins = Array.from(new Set([newOwnerId, ...group.adminIds])).slice(0, 20);
+  const nextMembers = Array.from(new Set([newOwnerId, ...group.memberIds])).slice(0, 250);
+  try {
+    await updateDoc(doc(db, 'groups', group.id), {
+      ownerId: newOwnerId,
+      adminIds: nextAdmins,
+      memberIds: nextMembers,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `groups/${group.id}`);
+  }
+}
+
+export async function kickOrBanGroupMember(params: {
+  group: GroupDoc;
+  targetUid: string;
+  ban?: boolean;
+}): Promise<void> {
+  const { group, targetUid, ban = false } = params;
+  if (targetUid === group.ownerId) {
+    throw new Error('Cannot remove the group owner');
+  }
+  const nextBanned = ban
+    ? Array.from(new Set([...(group.bannedIds || []), targetUid])).slice(0, 250)
+    : group.bannedIds || [];
+  await updateGroupProfileDoc(group, {
+    memberIds: group.memberIds.filter((id) => id !== targetUid),
+    adminIds: group.adminIds.filter((id) => id !== targetUid),
+    restrictedMemberIds: (group.restrictedMemberIds || []).filter((id) => id !== targetUid),
+    bannedIds: nextBanned,
+  });
+}
+
+export async function unbanGroupMember(group: GroupDoc, targetUid: string): Promise<void> {
+  await updateGroupProfileDoc(group, {
+    bannedIds: (group.bannedIds || []).filter((id) => id !== targetUid),
+  });
+}
+
+export async function toggleGroupMemberMute(params: {
+  group: GroupDoc;
+  targetUid: string;
+  muted: boolean;
+}): Promise<void> {
+  const { group, targetUid, muted } = params;
+  if (targetUid === group.ownerId) return;
+  const current = group.restrictedMemberIds || [];
+  const next = muted
+    ? Array.from(new Set([...current, targetUid]))
+    : current.filter((id) => id !== targetUid);
+  await updateGroupProfileDoc(group, { restrictedMemberIds: next });
+}
+
+export async function toggleGroupMemberAdmin(params: {
+  group: GroupDoc;
+  targetUid: string;
+  makeAdmin: boolean;
+}): Promise<void> {
+  const { group, targetUid, makeAdmin } = params;
+  if (targetUid === group.ownerId) return;
+  const nextAdmins = makeAdmin
+    ? Array.from(new Set([...group.adminIds, targetUid])).slice(0, 20)
+    : group.adminIds.filter((id) => id !== targetUid);
+  await updateGroupProfileDoc(group, { adminIds: nextAdmins });
+}
+
+export async function toggleGroupPin(params: {
+  groupId: string;
+  uid: string;
+  messageId: string | null;
+  preview?: string;
+}): Promise<void> {
+  const path = `groups/${params.groupId}`;
+  try {
+    await updateDoc(doc(db, 'groups', params.groupId), {
+      pinnedMessageId: params.messageId ? params.messageId.slice(0, 128) : deleteField(),
+      pinnedPreview:
+        params.messageId && params.preview
+          ? params.preview.trim().slice(0, 140)
+          : deleteField(),
+      pinnedByUid: params.messageId ? params.uid.slice(0, 128) : deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1236,13 +2103,18 @@ export async function sendGroupTextMessage(params: {
   group: GroupDoc;
   sender: UserPublicProfile;
   text: string;
+  replyTo?: ReplyQuote;
+  forwardedFrom?: string;
 }): Promise<void> {
   const trimmed = params.text.trim();
   if (!trimmed) return;
   if (trimmed.length > 8000) throw new Error('Message exceeds maximum allowed length');
 
   const aesKey = await importGroupSymmetricAesKey(params.group.groupKey);
-  const { ciphertext, iv } = await encryptText(aesKey, trimmed);
+  const { ciphertext, iv } = await encryptText(
+    aesKey,
+    encodeEncryptedEnvelope(trimmed, params.replyTo)
+  );
   const msgId = `gmsg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
   const payload: Record<string, unknown> = {
@@ -1260,6 +2132,9 @@ export async function sendGroupTextMessage(params: {
   if (params.sender.verifiedBadge) {
     payload.senderBadge = params.sender.verifiedBadge;
   }
+  if (params.forwardedFrom && params.forwardedFrom.trim()) {
+    payload.forwardedFrom = params.forwardedFrom.trim().slice(0, 80);
+  }
 
   try {
     await setDoc(doc(db, 'groups', params.group.id, 'messages', msgId), payload);
@@ -1270,6 +2145,84 @@ export async function sendGroupTextMessage(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `groups/${params.group.id}/messages/${msgId}`);
   }
+
+  const recipientUids = params.group.memberIds.filter((id) => id !== params.sender.uid);
+  if (recipientUids.length > 0) {
+    void dispatchBackgroundPush({
+      kind: 'group-message',
+      eventType: 'msg:new',
+      eventId: msgId,
+      groupId: params.group.id,
+      groupName: params.group.name,
+      recipientUids,
+      senderDisplayName: params.sender.displayName,
+    });
+  }
+}
+
+export async function editGroupMessage(params: {
+  group: GroupDoc;
+  messageId: string;
+  nextText: string;
+  replyTo?: ReplyQuote;
+}): Promise<void> {
+  const trimmed = params.nextText.trim();
+  if (!trimmed) throw new Error('Edited message cannot be empty');
+  if (trimmed.length > 8000) throw new Error('Message exceeds maximum allowed length');
+
+  const aesKey = await importGroupSymmetricAesKey(params.group.groupKey);
+  const { ciphertext, iv } = await encryptText(
+    aesKey,
+    encodeEncryptedEnvelope(trimmed, params.replyTo)
+  );
+  const path = `groups/${params.group.id}/messages/${params.messageId}`;
+  try {
+    await updateDoc(doc(db, 'groups', params.group.id, 'messages', params.messageId), {
+      ciphertext,
+      iv,
+      editedAtMs: Date.now(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function forwardMessageToTargets(params: {
+  sender: UserPublicProfile;
+  myPrivateKey: CryptoKey;
+  text: string;
+  forwardedFrom: string;
+  targetPeers: UserPublicProfile[];
+  targetGroups: GroupDoc[];
+}): Promise<number> {
+  const { sender, myPrivateKey, text, forwardedFrom, targetPeers, targetGroups } = params;
+  const cleanText = text.trim();
+  if (!cleanText) throw new Error('Nothing to forward');
+
+  let sentCount = 0;
+  for (const peer of targetPeers) {
+    if (!peer.publicKeyJwk) continue;
+    await sendEncryptedTextMessage({
+      myUid: sender.uid,
+      myDisplayName: sender.displayName,
+      myPublicKeyX: sender.publicKeyJwk?.x,
+      peer,
+      myPrivateKey,
+      text: cleanText,
+      forwardedFrom,
+    });
+    sentCount += 1;
+  }
+  for (const group of targetGroups) {
+    await sendGroupTextMessage({
+      group,
+      sender,
+      text: cleanText,
+      forwardedFrom,
+    });
+    sentCount += 1;
+  }
+  return sentCount;
 }
 
 export async function sendGroupAttachmentWithProgress(params: {
@@ -1277,12 +2230,13 @@ export async function sendGroupAttachmentWithProgress(params: {
   group: GroupDoc;
   sender: UserPublicProfile;
   caption?: string;
+  replyTo?: ReplyQuote;
   signal?: AbortSignal;
   onOptimisticStart: (pendingMsg: DecryptedGroupMessage) => void;
   onLocalProgress?: (messageId: string, progress: number, bytesTransferred: number, speedBps: number) => void;
   onLocalError?: (messageId: string, errorMessage: string) => void;
 }): Promise<void> {
-  const { file, group, sender, caption = '', signal, onOptimisticStart, onLocalProgress, onLocalError } = params;
+  const { file, group, sender, caption = '', replyTo, signal, onOptimisticStart, onLocalProgress, onLocalError } = params;
   if (file.size > BLUEPRINT_LIMITS.ATTACHMENT_MAX_BYTES) {
     throw new Error('Attachment must be 100 MB or smaller');
   }
@@ -1303,6 +2257,7 @@ export async function sendGroupAttachmentWithProgress(params: {
     senderAvatarUrl: sender.avatarUrl,
     senderBadge: sender.verifiedBadge,
     text: caption.trim(),
+    replyTo,
     encrypted: true,
     createdAtMs: startedAt,
     attachment: {
@@ -1360,7 +2315,10 @@ export async function sendGroupAttachmentWithProgress(params: {
 
   try {
     const aesKey = await importGroupSymmetricAesKey(group.groupKey);
-    const { ciphertext, iv } = await encryptText(aesKey, caption.trim());
+    const { ciphertext, iv } = await encryptText(
+      aesKey,
+      encodeEncryptedEnvelope(caption.trim(), replyTo)
+    );
     const msgPayload: Record<string, unknown> = {
       id: messageId,
       groupId: group.id,
@@ -1513,8 +2471,23 @@ export async function sendGroupAttachmentWithProgress(params: {
 
 // === 1:1 & Multi-Participant Calls ===
 
+export const CALL_RING_TIMEOUT_MS = 45_000;
+
+export function isCallSessionExpired(call: CallSessionDoc, nowMs = Date.now()): boolean {
+  if (call.status !== 'ringing') return false;
+  if (typeof call.expiresAtMs === 'number' && call.expiresAtMs > 0) {
+    return nowMs > call.expiresAtMs;
+  }
+  const createdMs = call.createdAt?.toMillis?.();
+  if (typeof createdMs === 'number' && createdMs > 0) {
+    return nowMs - createdMs > 60_000;
+  }
+  return false;
+}
+
 export async function startCallSessionDoc(params: {
   callerId: string;
+  callerDisplayName?: string;
   calleeId: string;
   participantIds?: string[];
   isGroupCall?: boolean;
@@ -1527,6 +2500,7 @@ export async function startCallSessionDoc(params: {
   const roomToken = `rl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const callerStreamToken = `st_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
   const calleeStreamToken = `st_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const expiresAtMs = Date.now() + CALL_RING_TIMEOUT_MS;
 
   const allParticipants = Array.from(
     new Set([params.callerId, params.calleeId, ...(params.participantIds || [])].filter(Boolean))
@@ -1544,6 +2518,7 @@ export async function startCallSessionDoc(params: {
     calleeStreamToken,
     mode: params.mode,
     status: 'ringing',
+    expiresAtMs,
     relayOnly: params.relayOnly,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1559,6 +2534,21 @@ export async function startCallSessionDoc(params: {
     handleFirestoreError(error, OperationType.CREATE, callPath);
   }
 
+  const recipientUids = allParticipants.filter((id) => id !== params.callerId);
+  if (recipientUids.length > 0) {
+    void dispatchBackgroundPush({
+      kind: 'call',
+      eventType: 'call:ringing',
+      eventId: `call:ring:${callId}`,
+      callId,
+      recipientUids,
+      mode: params.mode,
+      expiresAtMs,
+      senderDisplayName: params.callerDisplayName || 'AirHub Contact',
+      groupName: params.groupName,
+    });
+  }
+
   return {
     ...(payload as unknown as CallSessionDoc),
     createdAt: null,
@@ -1569,6 +2559,21 @@ export async function startCallSessionDoc(params: {
 export async function acceptCallSessionDoc(callId: string, uid?: string): Promise<void> {
   const callPath = `calls/${callId}`;
   try {
+    const snap = await getDocFromServer(doc(db, 'calls', callId)).catch(() =>
+      getDoc(doc(db, 'calls', callId))
+    );
+    if (!snap.exists()) {
+      throw new Error('Call session no longer exists');
+    }
+    const existing = snap.data() as CallSessionDoc;
+    if (existing.status === 'ended') {
+      throw new Error('This call has already ended');
+    }
+    if (isCallSessionExpired(existing)) {
+      await expireStaleRingingCall(existing).catch(() => {});
+      throw new Error('Incoming call invitation expired');
+    }
+
     if (uid) {
       await updateDoc(doc(db, 'calls', callId), {
         status: 'active',
@@ -1582,6 +2587,14 @@ export async function acceptCallSessionDoc(callId: string, uid?: string): Promis
       });
     }
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('expired') ||
+        error.message.includes('already ended') ||
+        error.message.includes('no longer exists'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, callPath);
   }
 }
@@ -1598,7 +2611,12 @@ export async function inviteParticipantToCallDoc(callId: string, newUid: string)
   }
 }
 
-export async function leaveMultiCallSessionDoc(call: CallSessionDoc, uid: string): Promise<void> {
+export async function leaveMultiCallSessionDoc(
+  call: CallSessionDoc,
+  uid: string,
+  explicitReason?: CallEndReason
+): Promise<void> {
+  if (call.status === 'ended') return;
   const callPath = `calls/${call.id}`;
   const remainingActive = (call.activeParticipantIds || []).filter((id) => id !== uid);
   const shouldEnd =
@@ -1606,11 +2624,20 @@ export async function leaveMultiCallSessionDoc(call: CallSessionDoc, uid: string
       ? true
       : remainingActive.length === 0 || (call.callerId === uid && call.status === 'ringing');
 
+  const endReason: CallEndReason =
+    explicitReason ||
+    (call.status === 'ringing'
+      ? call.callerId === uid
+        ? 'cancelled'
+        : 'declined'
+      : 'hangup');
+
   try {
     if (shouldEnd) {
       await updateDoc(doc(db, 'calls', call.id), {
         activeParticipantIds: remainingActive,
         status: 'ended',
+        endReason,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1620,8 +2647,113 @@ export async function leaveMultiCallSessionDoc(call: CallSessionDoc, uid: string
       });
     }
   } catch (error) {
+    // Gracefully ignore terminal-state lock if peer already ended simultaneously
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (msg.includes('permission') || msg.includes('insufficient')) {
+      const latest = await getDoc(doc(db, 'calls', call.id)).catch(() => null);
+      if (latest?.exists() && (latest.data() as CallSessionDoc).status === 'ended') {
+        return;
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, callPath);
   }
+
+  if (shouldEnd) {
+    const others = (call.participantIds || [call.callerId, call.calleeId]).filter(
+      (id) => id && id !== uid
+    );
+    if (others.length > 0) {
+      const eventType =
+        endReason === 'missed'
+          ? 'call:missed'
+          : endReason === 'expired'
+          ? 'call:expired'
+          : 'call:cancelled';
+      void dispatchBackgroundPush({
+        kind: 'call',
+        eventType,
+        eventId: `call:end:${call.id}:${endReason}`,
+        callId: call.id,
+        recipientUids: others,
+        mode: call.mode,
+      });
+    }
+  }
+}
+
+export async function declineCallById(callId: string, uid: string): Promise<void> {
+  const snap = await getDocFromServer(doc(db, 'calls', callId)).catch(() =>
+    getDoc(doc(db, 'calls', callId))
+  );
+  if (!snap.exists()) return;
+  const call = snap.data() as CallSessionDoc;
+  if (call.status === 'ended') return;
+  await leaveMultiCallSessionDoc(call, uid, 'declined');
+}
+
+export async function expireStaleRingingCall(
+  call: CallSessionDoc,
+  reason: CallEndReason = 'missed'
+): Promise<void> {
+  if (call.status !== 'ringing') return;
+  try {
+    await updateDoc(doc(db, 'calls', call.id), {
+      status: 'ended',
+      endReason: reason,
+      updatedAt: serverTimestamp(),
+    });
+    const others = (call.participantIds || [call.callerId, call.calleeId]).filter(Boolean);
+    if (others.length > 0) {
+      void dispatchBackgroundPush({
+        kind: 'call',
+        eventType: reason === 'missed' ? 'call:missed' : 'call:expired',
+        eventId: `call:end:${call.id}:${reason}`,
+        callId: call.id,
+        recipientUids: others,
+        mode: call.mode,
+      });
+    }
+  } catch {
+    // Ignore concurrent call state updates
+  }
+}
+
+export async function syncMissedStateFromServer(uid: string): Promise<{
+  calls: CallSessionDoc[];
+  conversationIds: string[];
+}> {
+  const convIds: string[] = [];
+  const callMap = new Map<string, CallSessionDoc>();
+
+  try {
+    const [convSnap, callerSnap, calleeSnap, partSnap] = await Promise.all([
+      getDocsFromServer(query(collection(db, 'conversations'), where('participants', 'array-contains', uid))),
+      getDocsFromServer(query(collection(db, 'calls'), where('callerId', '==', uid))),
+      getDocsFromServer(query(collection(db, 'calls'), where('calleeId', '==', uid))),
+      getDocsFromServer(query(collection(db, 'calls'), where('participantIds', 'array-contains', uid))),
+    ]);
+
+    convSnap.forEach((d) => convIds.push(d.id));
+    for (const s of [callerSnap, calleeSnap, partSnap]) {
+      s.forEach((d) => callMap.set(d.id, d.data() as CallSessionDoc));
+    }
+
+    // Also pull latest encrypted message heads for active conversations if needed
+    await Promise.all(
+      convIds.slice(0, 12).map((cid) =>
+        getDocsFromServer(
+          query(collection(db, 'conversations', cid, 'messages'), where('recipientId', '==', uid))
+        ).catch(() => null)
+      )
+    );
+  } catch {
+    // Offline or fallback to cached Firestore snapshots
+  }
+
+  return {
+    calls: Array.from(callMap.values()),
+    conversationIds: convIds,
+  };
 }
 
 export async function updateCallRelayDoc(callId: string, relayOnly: boolean): Promise<void> {
@@ -1636,11 +2768,15 @@ export async function updateCallRelayDoc(callId: string, relayOnly: boolean): Pr
   }
 }
 
-export async function endCallSessionDoc(callId: string): Promise<void> {
+export async function endCallSessionDoc(
+  callId: string,
+  endReason: CallEndReason = 'hangup'
+): Promise<void> {
   const callPath = `calls/${callId}`;
   try {
     await updateDoc(doc(db, 'calls', callId), {
       status: 'ended',
+      endReason,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1706,4 +2842,93 @@ export async function deleteStatusUpdateDoc(statusId: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function deleteConversationMessage(
+  conversationId: string,
+  messageId: string,
+  updatedLastPreview?: string
+): Promise<void> {
+  const msgPath = `conversations/${conversationId}/messages/${messageId}`;
+  try {
+    const chunksSnap = await getDocs(
+      collection(db, 'conversations', conversationId, 'messages', messageId, 'chunks')
+    );
+    if (!chunksSnap.empty) {
+      await Promise.all(chunksSnap.docs.map((d) => deleteDoc(d.ref)));
+    }
+    await deleteDoc(doc(db, 'conversations', conversationId, 'messages', messageId));
+    if (updatedLastPreview !== undefined) {
+      await updateDoc(doc(db, 'conversations', conversationId), {
+        lastMessagePreview: updatedLastPreview.slice(0, BLUEPRINT_LIMITS.LAST_PREVIEW_MAX) || 'Message deleted',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, msgPath);
+  }
+}
+
+export async function deleteGroupMessage(
+  groupId: string,
+  messageId: string,
+  updatedLastPreview?: string
+): Promise<void> {
+  const msgPath = `groups/${groupId}/messages/${messageId}`;
+  try {
+    const chunksSnap = await getDocs(
+      collection(db, 'groups', groupId, 'messages', messageId, 'chunks')
+    );
+    if (!chunksSnap.empty) {
+      await Promise.all(chunksSnap.docs.map((d) => deleteDoc(d.ref)));
+    }
+    await deleteDoc(doc(db, 'groups', groupId, 'messages', messageId));
+    if (updatedLastPreview !== undefined) {
+      await updateDoc(doc(db, 'groups', groupId), {
+        lastMessagePreview: updatedLastPreview.slice(0, BLUEPRINT_LIMITS.LAST_PREVIEW_MAX) || 'Message deleted',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, msgPath);
+  }
+}
+
+export async function toggleConversationMessageReaction(
+  conversationId: string,
+  messageId: string,
+  uid: string,
+  emoji: string,
+  currentEmoji?: string
+): Promise<void> {
+  const msgPath = `conversations/${conversationId}/messages/${messageId}`;
+  const cleanEmoji = emoji.trim().slice(0, 32);
+  if (!cleanEmoji) return;
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+      [`reactions.${uid}`]: currentEmoji === cleanEmoji ? deleteField() : cleanEmoji,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, msgPath);
+  }
+}
+
+export async function toggleGroupMessageReaction(
+  groupId: string,
+  messageId: string,
+  uid: string,
+  emoji: string,
+  currentEmoji?: string
+): Promise<void> {
+  const msgPath = `groups/${groupId}/messages/${messageId}`;
+  const cleanEmoji = emoji.trim().slice(0, 32);
+  if (!cleanEmoji) return;
+  try {
+    await updateDoc(doc(db, 'groups', groupId, 'messages', messageId), {
+      [`reactions.${uid}`]: currentEmoji === cleanEmoji ? deleteField() : cleanEmoji,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, msgPath);
+  }
+}
+
 

@@ -11,7 +11,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 
 function createFirestoreInstance(): Firestore {
   try {
@@ -134,7 +134,7 @@ export const BLUEPRINT_LIMITS = {
   GROUP_NAME_MAX: 64,
   GROUP_DESC_MAX: 300,
   GROUP_CATEGORY_MAX: 40,
-  AVATAR_URL_MAX: 500,
+  AVATAR_URL_MAX: 150000,
   ACCENT_COLOR_PATTERN: /^#[0-9A-Fa-f]{6}$/,
   EMAIL_MAX: 120,
   LAST_PREVIEW_MAX: 120,
@@ -147,6 +147,12 @@ export const BLUEPRINT_LIMITS = {
   ATTACHMENT_URL_MAX: 300,
   TOKEN_PATTERN: /^[a-zA-Z0-9_]+$/,
   TOKEN_MAX: 64,
+  FCM_TOKEN_MAX: 512,
+  WEBPUSH_ENDPOINT_MAX: 1000,
+  PLATFORM_MAX: 64,
+  PHONE_MIN: 7,
+  PHONE_MAX: 32,
+  PHONE_PATTERN: /^\+[1-9]\d{6,14}$/,
 } as const;
 
 export function makeConversationId(uidA: string, uidB: string): string {

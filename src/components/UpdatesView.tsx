@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import { GroupDoc, StatusUpdateDoc, UserPublicProfile } from '../types/chat';
 import { formatAppError } from '../lib/firebase';
 import { createStatusUpdateDoc, deleteStatusUpdateDoc } from '../lib/realtimeClient';
+import { RichEmojiText } from './RichEmojiText';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -238,9 +239,11 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold text-sm truncate">My status</p>
                   <p className="text-xs text-muted-foreground truncate">
-                    {latestMine
-                      ? latestMine.text
-                      : 'Tap to share a 24h status update'}
+                    {latestMine ? (
+                      <RichEmojiText text={latestMine.text} linkify={false} />
+                    ) : (
+                      'Tap to share a 24h status update'
+                    )}
                   </p>
                 </div>
               </button>
@@ -519,7 +522,7 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
           }}
         >
           <p className="text-2xl sm:text-3xl font-bold leading-snug max-w-xl break-words">
-            {activeStatus.text}
+            <RichEmojiText text={activeStatus.text} />
           </p>
         </div>
 
@@ -608,11 +611,14 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
           <div className="min-w-0 flex-1">
             <p className="font-semibold text-sm">Add status</p>
             <p className="text-xs text-muted-foreground truncate">
-              {latestMine
-                ? `${latestMine.text} · ${formatRelativeTime(
-                    latestMine.createdAt?.toMillis?.() || Date.now()
-                  )}`
-                : 'Disappears after 24 hours'}
+              {latestMine ? (
+                <>
+                  <RichEmojiText text={latestMine.text} linkify={false} /> ·{' '}
+                  {formatRelativeTime(latestMine.createdAt?.toMillis?.() || Date.now())}
+                </>
+              ) : (
+                'Disappears after 24 hours'
+              )}
             </p>
           </div>
         </button>
@@ -642,7 +648,8 @@ export const UpdatesView: React.FC<UpdatesViewProps> = ({
                     <VerifiedBadge tier={entry.authorBadge} size="xs" />
                   </div>
                   <p className="text-xs text-muted-foreground truncate">
-                    {formatRelativeTime(entry.latestAt)} · {entry.items[0].text}
+                    {formatRelativeTime(entry.latestAt)} ·{' '}
+                    <RichEmojiText text={entry.items[0].text} linkify={false} />
                   </p>
                 </div>
               </button>

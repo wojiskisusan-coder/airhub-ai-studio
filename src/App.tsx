@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signOut,
   User,
@@ -9,6 +10,8 @@ import {
 import {
   collection,
   doc,
+  getDoc,
+  getDocFromServer,
   onSnapshot,
   query,
   where,
@@ -49,6 +52,7 @@ import {
 import {
   auth,
   db,
+  formatAppError,
   googleProvider,
   handleFirestoreError,
   makeConversationId,
@@ -75,43 +79,78 @@ import {
   toFirestoreThemeId,
 } from './lib/chatThemes';
 import {
+  applyAppIconAndManifest,
+  getAppIconPreset,
+  getSavedAppIconId,
+} from './lib/appIconManager';
+import {
   acceptCallSessionDoc,
+  backfillPhoneDeadlineIfMissing,
+  CALL_RING_TIMEOUT_MS,
   clearDecryptedAttachmentCache,
+  declineCallById,
+  decodeEncryptedEnvelope,
+  expireStaleRingingCall,
   fetchServerPrivateSettings,
   grantUserVerifiedBadge,
+  isCallSessionExpired,
   isSuperAdminEmail,
   leaveMultiCallSessionDoc,
+  markAccountSuspendedAndNotifyEmail,
   realtimeClient,
+  recordPhoneVerifiedSuccess,
   startCallSessionDoc,
+  syncMissedStateFromServer,
   updateUserChatTheme,
   updateUserProfileDocs,
 } from './lib/realtimeClient';
+import {
+  cleanupPushTokensOnSignOut,
+  syncPushSubscription,
+} from './lib/fcmClient';
 import { setPwaCallBusy } from './lib/pwaUpdater';
 import { formatMessagePreviewText } from './lib/gifLibrary';
 import {
+  acquireWakeLock,
   AirHubNotificationData,
+  clearAlertTitleFlash,
   clearNotificationsByTag,
   DEFAULT_NOTIFICATION_PREFS,
   deliverPushNotification,
   dismissPushPromptBanner,
   evaluateAlertCycle,
   evaluateDailyMissedCallReminders,
+  getNotificationPermissionState,
   getUnseenMissedCalls,
+  installWakeVisibilityListeners,
+  loadNotifiedMessageIds,
   loadNotificationPrefs,
   loadRoomLastReadMap,
   markMissedCallsSeen,
   MissedCallRecord,
   NotificationPrefs,
   recordUnreadMessageTimestamp,
+  releaseWakeLock,
   requestPushNotificationPermission,
+  saveNotifiedMessageIds,
   saveRoomLastReadMap,
   shouldShowPushPromptBanner,
   syncMissedCallsRegistry,
   updatePwaAppBadge,
+  wakeDeviceForAlert,
 } from './lib/notificationEngine';
-import { playMessageNotificationChime } from './lib/ringtoneEngine';
+import {
+  installAudioUnlockListeners,
+  playMessageInChatChime,
+  playMessageNotificationChime,
+  stopIncomingCallRing,
+  stopOutgoingRingback,
+  unlockAudioEngine,
+} from './lib/ringtoneEngine';
+import { checkMediaPermissionStatus } from './lib/callTransport';
 import { AirHubLogo } from './components/AirHubLogo';
 import { AuthScreen } from './components/AuthScreen';
+import { PhoneVerificationModal } from './components/PhoneVerificationModal';
 import { ChatList } from './components/ChatList';
 import { ChatView } from './components/ChatView';
 import { FriendsPanel } from './components/FriendsPanel';
@@ -164,6 +203,11 @@ const CallOverlay = lazy(() =>
 const MediaPermissionModal = lazy(() =>
   import('./components/MediaPermissionModal').then((m) => ({ default: m.MediaPermissionModal }))
 );
+const BackgroundPermissionModal = lazy(() =>
+  import('./components/BackgroundPermissionModal').then((m) => ({
+    default: m.BackgroundPermissionModal,
+  }))
+);
 
 interface LiveTransferOverride {
   messageId: string;
@@ -191,6 +235,7 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [showPhoneVerifyModal, setShowPhoneVerifyModal] = useState(false);
 
   const [colorMode, setColorMode] = useState<'light' | 'dark'>(() => {
     if (typeof document !== 'undefined') {
@@ -223,9 +268,14 @@ export default function App() {
   const [statuses, setStatuses] = useState<StatusUpdateDoc[]>([]);
 
   const [onlineAccounts, setOnlineAccounts] = useState<string[]>([]);
-  const [typingByAccount, setTypingByAccount] = useState<Record<string, string | null>>({});
+  const [typingByAccount, setTypingByAccount] = useState<
+    Record<string, { targetId: string | null; activity: 'typing' | 'recording' } | null>
+  >({});
   const [groupTypingByGroup, setGroupTypingByGroup] = useState<
-    Record<string, Record<string, { name: string; until: number }>>
+    Record<
+      string,
+      Record<string, { name: string; until: number; activity: 'typing' | 'recording' }>
+    >
   >({});
   const [roomLastReadMap, setRoomLastReadMap] = useState<Record<string, number>>({});
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(
@@ -245,6 +295,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<PrimarySection>('chats');
   const [showInfoDrawer, setShowInfoDrawer] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [backgroundPermOpen, setBackgroundPermOpen] = useState<boolean>(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState<boolean>(false);
   const [groupCreateOpen, setGroupCreateOpen] = useState<boolean>(false);
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
@@ -262,7 +313,7 @@ export default function App() {
 
   const [mediaPrompt, setMediaPrompt] = useState<{
     mode: 'audio' | 'video';
-    purpose: 'start-call' | 'start-group-call' | 'accept-call' | 'test-devices';
+    purpose: 'start-call' | 'start-group-call' | 'accept-call' | 'test-devices' | 'startup-setup';
     callId?: string;
     peerUid?: string;
     group?: GroupDoc;
@@ -288,8 +339,18 @@ export default function App() {
   const deepLinkHandledRef = useRef<boolean>(false);
   const sessionBootEpochRef = useRef<number>(Date.now());
   const seenLiveMsgIdsRef = useRef<Set<string>>(new Set());
-  const msgNotifArmedAtRef = useRef<number>(Date.now() + 2500);
+  const seenSwPushEventIdsRef = useRef<Set<string>>(new Set());
+  const msgNotifArmedAtRef = useRef<number>(Date.now() + 3000);
+  const roomLastReadRef = useRef<Record<string, number>>({});
+  const convsLoadedRef = useRef<boolean>(false);
+  const joinedGroupsLoadedRef = useRef<boolean>(false);
+  const hydratedConvIdsRef = useRef<Set<string>>(new Set());
+  const hydratedGroupIdsRef = useRef<Set<string>>(new Set());
+  const initialHistorySettledRef = useRef<boolean>(false);
+  const [hydrationTick, setHydrationTick] = useState<number>(0);
   const notifiedCallIdsRef = useRef<Set<string>>(new Set());
+  const expiredCallAttemptedRef = useRef<Set<string>>(new Set());
+  const startupPermCheckedUidRef = useRef<string | null>(null);
   const [typingClockMs, setTypingClockMs] = useState<number>(() => Date.now());
 
   const isSuperAdmin = isSuperAdminEmail(firebaseUser?.email);
@@ -302,7 +363,8 @@ export default function App() {
         localStorage.setItem('airhub_color_mode', next);
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
-          meta.setAttribute('content', next === 'dark' ? '#0B141A' : '#1DAB61');
+          const preset = getAppIconPreset(getSavedAppIconId());
+          meta.setAttribute('content', next === 'dark' ? '#0B141A' : preset.themeColor);
         }
       } catch {
         // ignore
@@ -311,6 +373,10 @@ export default function App() {
     });
   };
 
+  useEffect(() => {
+    applyAppIconAndManifest(getSavedAppIconId());
+  }, []);
+
   // 1. Auth State Listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
@@ -318,10 +384,17 @@ export default function App() {
       setAuthReady(true);
       if (user) {
         sessionBootEpochRef.current = Date.now();
-        msgNotifArmedAtRef.current = Date.now() + 2500;
-        seenLiveMsgIdsRef.current.clear();
+        msgNotifArmedAtRef.current = Date.now() + 3000;
+        seenLiveMsgIdsRef.current = loadNotifiedMessageIds(user.uid);
+        convsLoadedRef.current = false;
+        joinedGroupsLoadedRef.current = false;
+        hydratedConvIdsRef.current.clear();
+        hydratedGroupIdsRef.current.clear();
+        initialHistorySettledRef.current = false;
         notifiedCallIdsRef.current.clear();
-        setRoomLastReadMap(loadRoomLastReadMap(user.uid));
+        const loadedReadMap = loadRoomLastReadMap(user.uid);
+        roomLastReadRef.current = loadedReadMap;
+        setRoomLastReadMap(loadedReadMap);
         setNotificationPrefs(loadNotificationPrefs(user.uid));
         setUnseenMissedCalls(getUnseenMissedCalls(user.uid));
         void testConnection();
@@ -331,7 +404,16 @@ export default function App() {
         aesKeyCacheRef.current.clear();
         importedKeysRef.current.clear();
         seenLiveMsgIdsRef.current.clear();
+        seenSwPushEventIdsRef.current.clear();
+        convsLoadedRef.current = false;
+        joinedGroupsLoadedRef.current = false;
+        hydratedConvIdsRef.current.clear();
+        hydratedGroupIdsRef.current.clear();
+        initialHistorySettledRef.current = false;
+        roomLastReadRef.current = {};
         notifiedCallIdsRef.current.clear();
+        expiredCallAttemptedRef.current.clear();
+        startupPermCheckedUidRef.current = null;
         autoGoldSyncedRef.current = false;
         deepLinkHandledRef.current = false;
         typingTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
@@ -554,6 +636,7 @@ export default function App() {
         setProfileLoaded(true);
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.GET, ownProfilePath);
       }
     );
@@ -568,6 +651,7 @@ export default function App() {
         setProfiles(snap.docs.map((d) => d.data() as UserPublicProfile));
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.LIST, 'users');
       }
     );
@@ -580,6 +664,7 @@ export default function App() {
         setPrivateLoaded(true);
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.GET, privatePath);
       }
     );
@@ -592,8 +677,13 @@ export default function App() {
       convQuery,
       (snap) => {
         setConversations(snap.docs.map((d) => d.data() as ConversationDoc));
+        if (!convsLoadedRef.current) {
+          convsLoadedRef.current = true;
+          setHydrationTick((n) => n + 1);
+        }
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.LIST, 'conversations');
       }
     );
@@ -606,8 +696,13 @@ export default function App() {
       joinedGroupsQuery,
       (snap) => {
         setJoinedGroups(snap.docs.map((d) => d.data() as GroupDoc));
+        if (!joinedGroupsLoadedRef.current) {
+          joinedGroupsLoadedRef.current = true;
+          setHydrationTick((n) => n + 1);
+        }
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.LIST, 'groups');
       }
     );
@@ -622,6 +717,7 @@ export default function App() {
         setPublicCommunities(snap.docs.map((d) => d.data() as GroupDoc));
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.LIST, 'groups');
       }
     );
@@ -636,6 +732,7 @@ export default function App() {
         setStatuses(snap.docs.map((d) => d.data() as StatusUpdateDoc));
       },
       (error) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(error, OperationType.LIST, 'statuses');
       }
     );
@@ -650,17 +747,26 @@ export default function App() {
     const unsubCaller = onSnapshot(
       callerQuery,
       (snap) => setCallerCalls(snap.docs.map((d) => d.data() as CallSessionDoc)),
-      (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
+      (error) => {
+        if (!auth.currentUser) return;
+        handleFirestoreError(error, OperationType.LIST, 'calls');
+      }
     );
     const unsubCallee = onSnapshot(
       calleeQuery,
       (snap) => setCalleeCalls(snap.docs.map((d) => d.data() as CallSessionDoc)),
-      (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
+      (error) => {
+        if (!auth.currentUser) return;
+        handleFirestoreError(error, OperationType.LIST, 'calls');
+      }
     );
     const unsubParticipant = onSnapshot(
       participantQuery,
       (snap) => setParticipantCalls(snap.docs.map((d) => d.data() as CallSessionDoc)),
-      (error) => handleFirestoreError(error, OperationType.LIST, 'calls')
+      (error) => {
+        if (!auth.currentUser) return;
+        handleFirestoreError(error, OperationType.LIST, 'calls');
+      }
     );
 
     return () => {
@@ -677,7 +783,7 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid]);
 
-  // Handle ?u=handle, ?chat=uid, ?group=id, ?section=calls deep links & notification clicks
+  // Handle ?u=handle, ?chat=uid, ?group=id, ?section=calls, ?callId=...&action=answer|decline deep links
   useEffect(() => {
     if (deepLinkHandledRef.current || !ownProfile) return;
     if (typeof window === 'undefined') return;
@@ -686,9 +792,26 @@ export default function App() {
     const chatParam = params.get('chat');
     const groupParam = params.get('group');
     const sectionParam = params.get('section');
+    const callIdParam = params.get('callId');
+    const actionParam = params.get('action');
 
-    if (!target && !chatParam && !groupParam && !sectionParam) {
+    if (!target && !chatParam && !groupParam && !sectionParam && !callIdParam) {
       deepLinkHandledRef.current = true;
+      return;
+    }
+
+    if (callIdParam && (actionParam === 'answer' || actionParam === 'decline')) {
+      deepLinkHandledRef.current = true;
+      window.history.replaceState({}, '', window.location.pathname);
+      void clearNotificationsByTag(`airhub-call-${callIdParam}`);
+      if (actionParam === 'decline') {
+        stopIncomingCallRing();
+        stopOutgoingRingback();
+        void declineCallById(callIdParam, ownProfile.uid).catch(() => {});
+        setActiveSection('calls');
+      } else {
+        void handleRequestCallAccept(callIdParam);
+      }
       return;
     }
 
@@ -753,6 +876,8 @@ export default function App() {
       const path = `conversations/${convId}/messages`;
       let sentDocs: EncryptedMessageDoc[] = [];
       let receivedDocs: EncryptedMessageDoc[] = [];
+      let sentReady = false;
+      let recvReady = false;
 
       const mergeAndSet = () => {
         const byId = new Map<string, EncryptedMessageDoc>();
@@ -762,6 +887,10 @@ export default function App() {
           ...prev,
           [convId]: Array.from(byId.values()),
         }));
+        if (sentReady && recvReady && !hydratedConvIdsRef.current.has(convId)) {
+          hydratedConvIdsRef.current.add(convId);
+          setHydrationTick((n) => n + 1);
+        }
       };
 
       const sentQuery = query(
@@ -778,9 +907,18 @@ export default function App() {
           sentQuery,
           (snap) => {
             sentDocs = snap.docs.map((d) => d.data() as EncryptedMessageDoc);
+            sentReady = true;
             mergeAndSet();
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, path)
+          (error) => {
+            if (!auth.currentUser) return;
+            const code = (error as { code?: string })?.code;
+            if (code === 'permission-denied') {
+              hydratedConvIdsRef.current.add(convId);
+              return;
+            }
+            handleFirestoreError(error, OperationType.LIST, path);
+          }
         )
       );
 
@@ -789,9 +927,18 @@ export default function App() {
           receivedQuery,
           (snap) => {
             receivedDocs = snap.docs.map((d) => d.data() as EncryptedMessageDoc);
+            recvReady = true;
             mergeAndSet();
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, path)
+          (error) => {
+            if (!auth.currentUser) return;
+            const code = (error as { code?: string })?.code;
+            if (code === 'permission-denied') {
+              hydratedConvIdsRef.current.add(convId);
+              return;
+            }
+            handleFirestoreError(error, OperationType.LIST, path);
+          }
         )
       );
     }
@@ -823,8 +970,26 @@ export default function App() {
               ...prev,
               [grpId]: docs,
             }));
+            if (!hydratedGroupIdsRef.current.has(grpId)) {
+              hydratedGroupIdsRef.current.add(grpId);
+              setHydrationTick((n) => n + 1);
+            }
           },
-          (error) => handleFirestoreError(error, OperationType.LIST, path)
+          (error) => {
+            if (!auth.currentUser) return;
+            const code = (error as { code?: string })?.code;
+            if (code === 'permission-denied') {
+              hydratedGroupIdsRef.current.add(grpId);
+              setRawMessagesByGroup((prev) => {
+                if (!(grpId in prev)) return prev;
+                const next = { ...prev };
+                delete next[grpId];
+                return next;
+              });
+              return;
+            }
+            handleFirestoreError(error, OperationType.LIST, path);
+          }
         )
       );
     }
@@ -844,7 +1009,14 @@ export default function App() {
         const p = payload as { onlineAccounts: string[] };
         setOnlineAccounts(p.onlineAccounts || []);
       } else if (event === 'typing:state') {
-        const p = payload as { accountId: string; targetId: string | null; groupId?: string };
+        const p = payload as {
+          accountId: string;
+          targetId: string | null;
+          groupId?: string;
+          activity?: 'typing' | 'recording';
+        };
+        const activity: 'typing' | 'recording' =
+          p.activity === 'recording' ? 'recording' : 'typing';
         if (p.groupId) {
           setGroupTypingByGroup((prev) => {
             const nextGroup = { ...(prev[p.groupId!] || {}) };
@@ -852,7 +1024,8 @@ export default function App() {
               const senderProf = profiles.find((u) => u.uid === p.accountId);
               nextGroup[p.accountId] = {
                 name: senderProf?.displayName?.split(' ')[0] || 'Someone',
-                until: Date.now() + 3800,
+                until: Date.now() + 4200,
+                activity,
               };
             } else {
               delete nextGroup[p.accountId];
@@ -867,7 +1040,10 @@ export default function App() {
           window.clearTimeout(existingTimer);
           typingTimersRef.current.delete(p.accountId);
         }
-        setTypingByAccount((prev) => ({ ...prev, [p.accountId]: p.targetId }));
+        setTypingByAccount((prev) => ({
+          ...prev,
+          [p.accountId]: p.targetId ? { targetId: p.targetId, activity } : null,
+        }));
         if (p.targetId) {
           const timeoutId = window.setTimeout(() => {
             typingTimersRef.current.delete(p.accountId);
@@ -964,6 +1140,20 @@ export default function App() {
             },
           };
         });
+      } else if (event === 'ws:reconnected') {
+        void syncMissedStateFromServer(uid).then(({ calls }) => {
+          if (calls.length > 0) {
+            setParticipantCalls((prev) => {
+              const map = new Map<string, CallSessionDoc>();
+              for (const c of prev) map.set(c.id, c);
+              for (const c of calls) map.set(c.id, c);
+              return Array.from(map.values());
+            });
+          }
+        });
+        if (firebaseUser) {
+          void syncPushSubscription({ user: firebaseUser });
+        }
       }
     });
 
@@ -976,6 +1166,58 @@ export default function App() {
       }
     };
   }, [firebaseUser?.uid, profiles]);
+
+  // 5B. Sync FCM + Web Push subscriptions whenever authenticated user grants notifications or returns to foreground
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const runSync = () => {
+      if (getNotificationPermissionState() !== 'granted') return;
+      void syncPushSubscription({
+        user: firebaseUser,
+        onForegroundPush: (incoming) => {
+          if (incoming.eventId) {
+            seenSwPushEventIdsRef.current.add(incoming.eventId);
+          }
+          if (
+            incoming.eventType === 'call:cancelled' ||
+            incoming.eventType === 'call:ended' ||
+            incoming.eventType === 'call:expired'
+          ) {
+            stopIncomingCallRing();
+            stopOutgoingRingback();
+            releaseWakeLock('alert:call');
+            if (incoming.callId) {
+              void clearNotificationsByTag(`airhub-call-${incoming.callId}`);
+            }
+          } else if (incoming.kind === 'call' && incoming.eventType === 'call:ringing') {
+            void syncMissedStateFromServer(firebaseUser.uid).then(({ calls }) => {
+              if (calls.length > 0) {
+                setParticipantCalls((prev) => {
+                  const map = new Map<string, CallSessionDoc>();
+                  for (const c of prev) map.set(c.id, c);
+                  for (const c of calls) map.set(c.id, c);
+                  return Array.from(map.values());
+                });
+              }
+            });
+          }
+        },
+      });
+    };
+
+    runSync();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('focus', onFocusOrVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', onFocusOrVisible);
+    };
+  }, [firebaseUser?.uid]);
 
   const currentUser = useMemo(
     () =>
@@ -1015,6 +1257,12 @@ export default function App() {
     if (!selectedGroupId) return null;
     return allGroups.find((g) => g.id === selectedGroupId) || null;
   }, [allGroups, selectedGroupId]);
+
+  const activeConversation = useMemo(() => {
+    if (!currentUser || !activePeer) return undefined;
+    const convId = makeConversationId(currentUser.uid, activePeer.uid);
+    return conversations.find((c) => c.id === convId);
+  }, [conversations, currentUser, activePeer]);
 
   const activeStatusAuthorIds = useMemo(() => {
     const now = Date.now();
@@ -1228,12 +1476,20 @@ export default function App() {
             }
           : undefined;
 
+        const decoded = !decryptionError
+          ? decodeEncryptedEnvelope(plainText)
+          : { text: plainText, replyTo: undefined };
+
         out.push({
           id: raw.id,
           conversationId: raw.conversationId,
           senderId: raw.senderId,
           recipientId: raw.recipientId,
-          text: plainText,
+          text: decoded.text,
+          replyTo: decoded.replyTo,
+          reactions: raw.reactions,
+          editedAtMs: raw.editedAtMs,
+          forwardedFrom: raw.forwardedFrom,
           encrypted: true,
           decryptionError,
           decryptionAesKey: winningAesKey,
@@ -1375,6 +1631,10 @@ export default function App() {
               }
             : undefined;
 
+          const decoded = !decryptionError
+            ? decodeEncryptedEnvelope(plainText)
+            : { text: plainText, replyTo: undefined };
+
           out.push({
             id: raw.id,
             groupId: raw.groupId,
@@ -1382,7 +1642,11 @@ export default function App() {
             senderName: raw.senderName,
             senderAvatarUrl: raw.senderAvatarUrl,
             senderBadge: raw.senderBadge,
-            text: plainText,
+            text: decoded.text,
+            replyTo: decoded.replyTo,
+            reactions: raw.reactions,
+            editedAtMs: raw.editedAtMs,
+            forwardedFrom: raw.forwardedFrom,
             encrypted: true,
             decryptionError,
             createdAtMs,
@@ -1502,8 +1766,11 @@ export default function App() {
 
   const activeCall = useMemo(() => {
     const byId = new Map<string, CallSessionDoc>();
+    const now = Date.now();
     for (const c of allCallHistory) {
-      if (c.status !== 'ended') byId.set(c.id, c);
+      if (c.status !== 'ended' && !isCallSessionExpired(c, now)) {
+        byId.set(c.id, c);
+      }
     }
     return (
       Array.from(byId.values()).sort(
@@ -1512,9 +1779,59 @@ export default function App() {
     );
   }, [allCallHistory]);
 
+  // Immediately terminate audio/notifications and expire stale ringing invitations after timeout
+  useEffect(() => {
+    if (!currentUser) return;
+    const now = Date.now();
+    for (const c of allCallHistory) {
+      if (
+        c.status === 'ringing' &&
+        isCallSessionExpired(c, now) &&
+        !expiredCallAttemptedRef.current.has(c.id)
+      ) {
+        expiredCallAttemptedRef.current.add(c.id);
+        void clearNotificationsByTag(`airhub-call-${c.id}`);
+        void expireStaleRingingCall(
+          c,
+          c.callerId === currentUser.uid ? 'missed' : 'expired'
+        );
+      }
+    }
+  }, [allCallHistory, currentUser?.uid]);
+
   useEffect(() => {
     setPwaCallBusy(Boolean(activeCall));
-  }, [activeCall]);
+    if (!activeCall) {
+      stopIncomingCallRing();
+      stopOutgoingRingback();
+      releaseWakeLock('alert:call');
+      return;
+    }
+
+    if (activeCall.status !== 'ringing' || !currentUser) return;
+
+    const expiryMs =
+      typeof activeCall.expiresAtMs === 'number' && activeCall.expiresAtMs > 0
+        ? activeCall.expiresAtMs
+        : (activeCall.createdAt?.toMillis?.() || Date.now()) + CALL_RING_TIMEOUT_MS;
+    const remainingMs = Math.max(500, expiryMs - Date.now());
+
+    const timer = window.setTimeout(() => {
+      stopIncomingCallRing();
+      stopOutgoingRingback();
+      releaseWakeLock('alert:call');
+      void clearNotificationsByTag(`airhub-call-${activeCall.id}`);
+      if (!expiredCallAttemptedRef.current.has(activeCall.id)) {
+        expiredCallAttemptedRef.current.add(activeCall.id);
+        void expireStaleRingingCall(
+          activeCall,
+          activeCall.callerId === currentUser.uid ? 'missed' : 'expired'
+        );
+      }
+    }, remainingMs);
+
+    return () => window.clearTimeout(timer);
+  }, [activeCall?.id, activeCall?.status, activeCall?.expiresAtMs, currentUser?.uid]);
 
   const remoteCallUser = useMemo(() => {
     if (!activeCall || !currentUser) return null;
@@ -1536,7 +1853,7 @@ export default function App() {
     return null;
   }, [activeCall, currentUser, mergedProfiles]);
 
-  // Schedule crisp expiry for Firestore-synced typing indicators
+  // Schedule crisp expiry for Firestore-synced typing & voice recording indicators
   useEffect(() => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
@@ -1544,11 +1861,16 @@ export default function App() {
     let earliestFutureExpiry: number | null = null;
 
     for (const conv of conversations) {
-      const peerTypingUntil =
-        conv.participantA === uid ? conv.typingBUntil : conv.typingAUntil;
-      if (typeof peerTypingUntil === 'number' && peerTypingUntil > now) {
-        if (earliestFutureExpiry === null || peerTypingUntil < earliestFutureExpiry) {
-          earliestFutureExpiry = peerTypingUntil;
+      const isA = conv.participantA === uid;
+      const candidates = [
+        isA ? conv.typingBUntil : conv.typingAUntil,
+        isA ? conv.recordingBUntil : conv.recordingAUntil,
+      ];
+      for (const until of candidates) {
+        if (typeof until === 'number' && until > now) {
+          if (earliestFutureExpiry === null || until < earliestFutureExpiry) {
+            earliestFutureExpiry = until;
+          }
         }
       }
     }
@@ -1561,20 +1883,51 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [conversations, firebaseUser?.uid, typingClockMs]);
 
-  const effectiveTypingByAccount = useMemo(() => {
-    const merged: Record<string, string | null> = { ...typingByAccount };
-    if (!currentUser) return merged;
-    const now = Math.max(Date.now(), typingClockMs);
+  const { effectiveTypingByAccount, effectiveActivityByAccount } = useMemo((): {
+    effectiveTypingByAccount: Record<string, string | null>;
+    effectiveActivityByAccount: Record<string, 'idle' | 'typing' | 'recording'>;
+  } => {
+    const typingMerged: Record<string, string | null> = {};
+    const activityMerged: Record<string, 'idle' | 'typing' | 'recording'> = {};
+    if (!currentUser) {
+      return {
+        effectiveTypingByAccount: typingMerged,
+        effectiveActivityByAccount: activityMerged,
+      };
+    }
 
-    for (const conv of conversations) {
-      const isA = conv.participantA === currentUser.uid;
-      const peerUid = isA ? conv.participantB : conv.participantA;
-      const peerTypingUntil = isA ? conv.typingBUntil : conv.typingAUntil;
-      if (typeof peerTypingUntil === 'number' && peerTypingUntil > now) {
-        merged[peerUid] = currentUser.uid;
+    for (const [uid, entry] of Object.entries(typingByAccount)) {
+      if (entry && entry.targetId) {
+        typingMerged[uid] = entry.targetId;
+        if (entry.targetId === currentUser.uid) {
+          activityMerged[uid] = entry.activity;
+        }
+      } else {
+        typingMerged[uid] = null;
       }
     }
-    return merged;
+
+    const now = Math.max(Date.now(), typingClockMs);
+    for (const conv of conversations) {
+      const isA: boolean = conv.participantA === currentUser.uid;
+      const peerUid: string = isA ? conv.participantB : conv.participantA;
+      const peerTypingUntil = isA ? conv.typingBUntil : conv.typingAUntil;
+      const peerRecordingUntil = isA ? conv.recordingBUntil : conv.recordingAUntil;
+      if (typeof peerRecordingUntil === 'number' && peerRecordingUntil > now) {
+        typingMerged[peerUid] = currentUser.uid;
+        activityMerged[peerUid] = 'recording';
+      } else if (typeof peerTypingUntil === 'number' && peerTypingUntil > now) {
+        typingMerged[peerUid] = currentUser.uid;
+        if (activityMerged[peerUid] !== 'recording') {
+          activityMerged[peerUid] = 'typing';
+        }
+      }
+    }
+
+    return {
+      effectiveTypingByAccount: typingMerged,
+      effectiveActivityByAccount: activityMerged,
+    };
   }, [typingByAccount, conversations, currentUser, typingClockMs]);
 
   const activeConversationMessages = useMemo(() => {
@@ -1588,23 +1941,30 @@ export default function App() {
     return decryptedGroupMessages.filter((m) => m.groupId === activeGroup.id);
   }, [decryptedGroupMessages, activeGroup]);
 
-  const activeGroupTypingNames = useMemo(() => {
+  const activeGroupTypingActivities = useMemo(() => {
     if (!activeGroup) return [];
     const map = groupTypingByGroup[activeGroup.id] || {};
     const now = Date.now();
     return Object.values(map)
       .filter((entry) => entry.until > now)
-      .map((entry) => entry.name);
+      .map((entry) => ({ name: entry.name, activity: entry.activity }));
   }, [groupTypingByGroup, activeGroup]);
 
-  const markRoomAsRead = (roomKey: string) => {
+  const activeGroupTypingNames = useMemo(
+    () => activeGroupTypingActivities.map((e) => e.name),
+    [activeGroupTypingActivities]
+  );
+
+  const markRoomAsRead = (roomKey: string, latestMessageMs?: number) => {
     if (!currentUser) return;
-    const now = Date.now();
+    const readStamp = Math.max(Date.now(), latestMessageMs || 0);
+    if ((roomLastReadRef.current[roomKey] || 0) >= readStamp - 250) return;
+    const nextMap = { ...roomLastReadRef.current, [roomKey]: readStamp };
+    roomLastReadRef.current = nextMap;
+    saveRoomLastReadMap(currentUser.uid, nextMap);
     setRoomLastReadMap((prev) => {
-      if ((prev[roomKey] || 0) >= now - 400) return prev;
-      const next = { ...prev, [roomKey]: now };
-      saveRoomLastReadMap(currentUser.uid, next);
-      return next;
+      if ((prev[roomKey] || 0) >= readStamp - 250) return prev;
+      return { ...prev, [roomKey]: readStamp };
     });
   };
 
@@ -1675,23 +2035,61 @@ export default function App() {
     [unreadByPeer, unreadByGroup]
   );
 
-  // Mark currently open chat/group as read automatically while visible
+  // Mark currently open chat/group as read automatically while visible or when tab regains focus
   useEffect(() => {
     if (!currentUser) return;
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    if (activePeer && !activeGroup) {
-      markRoomAsRead(`peer:${activePeer.uid}`);
-      void clearNotificationsByTag(`airhub-msg-${activePeer.uid}`);
-    } else if (activeGroup) {
-      markRoomAsRead(`group:${activeGroup.id}`);
-      void clearNotificationsByTag(`airhub-grp-${activeGroup.id}`);
-    }
+    const syncActiveRoomRead = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (activePeer && !activeGroup) {
+        let maxPeerMsgMs = 0;
+        let addedSeen = false;
+        for (const m of decryptedMessages) {
+          if (m.senderId === activePeer.uid || m.recipientId === activePeer.uid) {
+            if (m.createdAtMs > maxPeerMsgMs) maxPeerMsgMs = m.createdAtMs;
+            if (!seenLiveMsgIdsRef.current.has(m.id)) {
+              seenLiveMsgIdsRef.current.add(m.id);
+              addedSeen = true;
+            }
+          }
+        }
+        if (addedSeen) {
+          saveNotifiedMessageIds(currentUser.uid, seenLiveMsgIdsRef.current);
+        }
+        markRoomAsRead(`peer:${activePeer.uid}`, maxPeerMsgMs);
+        void clearNotificationsByTag(`airhub-msg-${activePeer.uid}`);
+      } else if (activeGroup) {
+        let maxGroupMsgMs = 0;
+        let addedSeen = false;
+        for (const gm of decryptedGroupMessages) {
+          if (gm.groupId === activeGroup.id) {
+            if (gm.createdAtMs > maxGroupMsgMs) maxGroupMsgMs = gm.createdAtMs;
+            if (!seenLiveMsgIdsRef.current.has(gm.id)) {
+              seenLiveMsgIdsRef.current.add(gm.id);
+              addedSeen = true;
+            }
+          }
+        }
+        if (addedSeen) {
+          saveNotifiedMessageIds(currentUser.uid, seenLiveMsgIdsRef.current);
+        }
+        markRoomAsRead(`group:${activeGroup.id}`, maxGroupMsgMs);
+        void clearNotificationsByTag(`airhub-grp-${activeGroup.id}`);
+      }
+    };
+
+    syncActiveRoomRead();
+    document.addEventListener('visibilitychange', syncActiveRoomRead);
+    window.addEventListener('focus', syncActiveRoomRead);
+    return () => {
+      document.removeEventListener('visibilitychange', syncActiveRoomRead);
+      window.removeEventListener('focus', syncActiveRoomRead);
+    };
   }, [
     currentUser?.uid,
     activePeer?.uid,
     activeGroup?.id,
-    decryptedMessages.length,
-    decryptedGroupMessages.length,
+    decryptedMessages,
+    decryptedGroupMessages,
   ]);
 
   // Update PWA App Icon Badge
@@ -1699,41 +2097,206 @@ export default function App() {
     void updatePwaAppBadge(totalUnreadCount + unseenMissedCalls.length);
   }, [totalUnreadCount, unseenMissedCalls.length]);
 
-  // Listen to Service Worker notification clicks
+  // Global audio unlock & screen wake listeners
+  useEffect(() => {
+    installAudioUnlockListeners();
+    installWakeVisibilityListeners();
+
+    if (typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel('airhub-wake');
+      channel.onmessage = (evt: MessageEvent) => {
+        const msg = evt.data as { type?: string; kind?: string } | undefined;
+        if (msg?.type === 'AIRHUB_WAKE_ALERT') {
+          acquireWakeLock(`bc:${msg.kind || 'alert'}`);
+          window.setTimeout(() => releaseWakeLock(`bc:${msg.kind || 'alert'}`), 15_000);
+          unlockAudioEngine();
+        }
+      };
+    } catch {
+      channel = null;
+    }
+    return () => {
+      try {
+        channel?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  // Automatically ask for Voice, Video & Alert permissions right after login if not yet granted
+  useEffect(() => {
+    if (!currentUser || !privateSettings) return;
+    if (startupPermCheckedUidRef.current === currentUser.uid) return;
+    startupPermCheckedUidRef.current = currentUser.uid;
+
+    let cancelled = false;
+    void checkMediaPermissionStatus().then((perm) => {
+      if (cancelled) return;
+      const bothUnknown = perm.camera === 'unknown' && perm.microphone === 'unknown';
+      let alreadyPromptedUnknown = false;
+      try {
+        alreadyPromptedUnknown =
+          localStorage.getItem(`airhub_startup_perm_done_${currentUser.uid}`) === '1';
+      } catch {
+        // ignore
+      }
+      if (bothUnknown && alreadyPromptedUnknown) return;
+
+      const missingMedia = perm.camera !== 'granted' || perm.microphone !== 'granted';
+      if (missingMedia) {
+        setMediaPrompt((prev) =>
+          prev ? prev : { mode: 'video', purpose: 'startup-setup' }
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid, privateSettings?.uid]);
+
+  // Listen to Service Worker notification clicks, push arrivals, call cancellations, & wake events
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const onSwMessage = (evt: MessageEvent) => {
       const payload = evt.data as
-        | { type?: string; data?: AirHubNotificationData; action?: string }
+        | {
+            type?: string;
+            data?: AirHubNotificationData & { eventId?: string; eventType?: string };
+            action?: string;
+            callId?: string;
+            foreground?: boolean;
+          }
         | undefined;
-      if (!payload || payload.type !== 'AIRHUB_NOTIFICATION_CLICK' || !payload.data) return;
+      if (!payload) return;
+      if (payload.type === 'AIRHUB_WAKE_ALERT') {
+        acquireWakeLock('sw-wake');
+        window.setTimeout(() => releaseWakeLock('sw-wake'), 15_000);
+        unlockAudioEngine();
+        return;
+      }
+      if (payload.type === 'AIRHUB_CALL_TERMINATED') {
+        stopIncomingCallRing();
+        stopOutgoingRingback();
+        releaseWakeLock('alert:call');
+        if (payload.callId) {
+          void clearNotificationsByTag(`airhub-call-${payload.callId}`);
+        }
+        if (currentUser) {
+          void syncMissedStateFromServer(currentUser.uid).then(({ calls }) => {
+            if (calls.length > 0) {
+              setParticipantCalls((prev) => {
+                const map = new Map<string, CallSessionDoc>();
+                for (const c of prev) map.set(c.id, c);
+                for (const c of calls) map.set(c.id, c);
+                return Array.from(map.values());
+              });
+            }
+          });
+        }
+        return;
+      }
+      if (payload.type === 'AIRHUB_PUSH_RECEIVED') {
+        type PushPayloadMeta = AirHubNotificationData & {
+          eventId?: string;
+          messageId?: string;
+          eventType?: string;
+        };
+        const pushEnvelope = payload as {
+          data?: PushPayloadMeta;
+          payload?: PushPayloadMeta;
+        };
+        const pushData = pushEnvelope.data || pushEnvelope.payload;
+        if (pushData?.eventId) {
+          seenSwPushEventIdsRef.current.add(pushData.eventId);
+        }
+        if (pushData?.messageId) {
+          seenSwPushEventIdsRef.current.add(pushData.messageId);
+          seenSwPushEventIdsRef.current.add(`msg:${pushData.messageId}`);
+        }
+        if (currentUser && (pushData?.kind === 'call' || payload.foreground === false)) {
+          void syncMissedStateFromServer(currentUser.uid).then(({ calls }) => {
+            if (calls.length > 0) {
+              setParticipantCalls((prev) => {
+                const map = new Map<string, CallSessionDoc>();
+                for (const c of prev) map.set(c.id, c);
+                for (const c of calls) map.set(c.id, c);
+                return Array.from(map.values());
+              });
+            }
+          });
+        }
+        return;
+      }
+      if (payload.type !== 'AIRHUB_NOTIFICATION_CLICK' || !payload.data) return;
+      clearAlertTitleFlash();
       if (payload.action === 'mark-seen' && currentUser && payload.data.kind === 'missed-call') {
         markMissedCallsSeen(currentUser.uid, payload.data.missedCallIds);
         setUnseenMissedCalls(getUnseenMissedCalls(currentUser.uid));
+        return;
+      }
+      if (payload.action === 'answer' && payload.data.kind === 'call' && payload.data.callId) {
+        void handleRequestCallAccept(payload.data.callId);
+        return;
+      }
+      if (payload.action === 'decline' && payload.data.kind === 'call' && currentUser) {
+        stopIncomingCallRing();
+        stopOutgoingRingback();
+        if (payload.data.callId) {
+          void clearNotificationsByTag(`airhub-call-${payload.data.callId}`);
+        }
+        if (activeCall && (!payload.data.callId || activeCall.id === payload.data.callId)) {
+          void leaveMultiCallSessionDoc(activeCall, currentUser.uid, 'declined');
+        } else if (payload.data.callId) {
+          void declineCallById(payload.data.callId, currentUser.uid);
+        }
         return;
       }
       handleNotificationNavigation(payload.data);
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
-  }, [currentUser?.uid]);
+  }, [currentUser?.uid, activeCall]);
 
   // Live Browser & PWA Push Notifications on incoming 1:1 & Group Messages
   useEffect(() => {
     if (!currentUser) return;
     const now = Date.now();
-    const armed = now >= msgNotifArmedAtRef.current;
+    const allConvsHydrated =
+      convsLoadedRef.current &&
+      conversations.every((c) => hydratedConvIdsRef.current.has(c.id));
+    const allGroupsHydrated =
+      joinedGroupsLoadedRef.current &&
+      joinedGroups.every((g) => hydratedGroupIdsRef.current.has(g.id));
+    const readyToArm =
+      now >= msgNotifArmedAtRef.current &&
+      privateLoaded &&
+      allConvsHydrated &&
+      allGroupsHydrated;
+
+    if (readyToArm && !initialHistorySettledRef.current) {
+      initialHistorySettledRef.current = true;
+    }
+    const armed = initialHistorySettledRef.current;
+    let seenChanged = false;
 
     for (const m of decryptedMessages) {
       if (seenLiveMsgIdsRef.current.has(m.id)) continue;
       seenLiveMsgIdsRef.current.add(m.id);
+      seenChanged = true;
 
       if (!armed) continue;
       if (m.senderId === currentUser.uid) continue;
       if (blockedUids.includes(m.senderId)) continue;
       if (m.decryptionError) continue;
 
-      recordUnreadMessageTimestamp(currentUser.uid, m.createdAtMs);
+      // Never re-fire historical messages created well before this session started or already marked read
+      const lastReadCutoff = roomLastReadRef.current[`peer:${m.senderId}`] ?? 0;
+      if (m.createdAtMs <= lastReadCutoff) continue;
+      if (m.createdAtMs < sessionBootEpochRef.current - 15_000) continue;
 
       const viewingThisChat =
         activePeer?.uid === m.senderId &&
@@ -1742,45 +2305,64 @@ export default function App() {
         document.visibilityState === 'visible' &&
         document.hasFocus();
 
-      if (!viewingThisChat && notificationPrefs.messagePushEnabled) {
+      if (!viewingThisChat) {
+        recordUnreadMessageTimestamp(currentUser.uid, m.createdAtMs);
         const sender = mergedProfiles.find((p) => p.uid === m.senderId);
-        const body = m.attachment
-          ? `Sent ${m.attachment.fileName}`
-          : formatMessagePreviewText(m.text);
+        const alreadyShownBySw =
+          seenSwPushEventIdsRef.current.has(m.id) ||
+          seenSwPushEventIdsRef.current.has(`msg:${m.id}`);
+        if (notificationPrefs.messagePushEnabled && !alreadyShownBySw) {
+          const body = m.attachment
+            ? `Sent ${m.attachment.fileName}`
+            : formatMessagePreviewText(m.text);
 
-        void deliverPushNotification(
-          {
-            title: sender?.displayName || 'New Encrypted Message',
-            body: body || 'New message',
-            tag: `airhub-msg-${m.senderId}`,
-            renotify: true,
-            vibrate: notificationPrefs.vibrationEnabled ? [140, 60, 140] : undefined,
-            silent: !notificationPrefs.soundEnabled,
-            data: {
-              kind: 'message',
-              peerUid: m.senderId,
-              section: 'chats',
-              url: `/?chat=${encodeURIComponent(m.senderId)}`,
+          void deliverPushNotification(
+            {
+              dedupeKey: `msg:${m.id}`,
+              title: sender?.displayName || 'New Encrypted Message',
+              body: body || 'New message',
+              tag: `airhub-msg-${m.senderId}`,
+              renotify: true,
+              vibrate: notificationPrefs.vibrationEnabled ? [160, 70, 160] : undefined,
+              silent: !notificationPrefs.soundEnabled,
+              data: {
+                kind: 'message',
+                peerUid: m.senderId,
+                section: 'chats',
+                url: `/?chat=${encodeURIComponent(m.senderId)}`,
+              },
             },
-          },
-          handleNotificationNavigation
-        );
+            handleNotificationNavigation
+          );
+        }
+        wakeDeviceForAlert({
+          title: sender?.displayName || 'New Encrypted Message',
+          kind: 'message',
+          vibrationEnabled: notificationPrefs.vibrationEnabled,
+          skipVibration: true,
+          durationMs: 8000,
+        });
         playMessageNotificationChime(
           notificationPrefs.soundEnabled,
           notificationPrefs.vibrationEnabled
         );
+      } else {
+        playMessageInChatChime(notificationPrefs.soundEnabled);
       }
     }
 
     for (const gm of decryptedGroupMessages) {
       if (seenLiveMsgIdsRef.current.has(gm.id)) continue;
       seenLiveMsgIdsRef.current.add(gm.id);
+      seenChanged = true;
 
       if (!armed) continue;
       if (gm.senderId === currentUser.uid) continue;
       if (gm.decryptionError) continue;
 
-      recordUnreadMessageTimestamp(currentUser.uid, gm.createdAtMs);
+      const lastReadCutoff = roomLastReadRef.current[`group:${gm.groupId}`] ?? 0;
+      if (gm.createdAtMs <= lastReadCutoff) continue;
+      if (gm.createdAtMs < sessionBootEpochRef.current - 15_000) continue;
 
       const viewingThisGroup =
         activeGroup?.id === gm.groupId &&
@@ -1788,34 +2370,54 @@ export default function App() {
         document.visibilityState === 'visible' &&
         document.hasFocus();
 
-      if (!viewingThisGroup && notificationPrefs.groupPushEnabled) {
+      if (!viewingThisGroup) {
+        recordUnreadMessageTimestamp(currentUser.uid, gm.createdAtMs);
         const grp = allGroups.find((g) => g.id === gm.groupId);
-        const preview = gm.attachment
-          ? `Sent ${gm.attachment.fileName}`
-          : formatMessagePreviewText(gm.text);
+        const alreadyShownBySw =
+          seenSwPushEventIdsRef.current.has(gm.id) ||
+          seenSwPushEventIdsRef.current.has(`msg:${gm.id}`);
+        if (notificationPrefs.groupPushEnabled && !alreadyShownBySw) {
+          const preview = gm.attachment
+            ? `Sent ${gm.attachment.fileName}`
+            : formatMessagePreviewText(gm.text);
 
-        void deliverPushNotification(
-          {
-            title: grp ? `${gm.senderName} · ${grp.name}` : gm.senderName,
-            body: preview || 'New group message',
-            tag: `airhub-grp-${gm.groupId}`,
-            renotify: true,
-            vibrate: notificationPrefs.vibrationEnabled ? [140, 60, 140] : undefined,
-            silent: !notificationPrefs.soundEnabled,
-            data: {
-              kind: 'group-message',
-              groupId: gm.groupId,
-              section: 'chats',
-              url: `/?group=${encodeURIComponent(gm.groupId)}`,
+          void deliverPushNotification(
+            {
+              dedupeKey: `gmsg:${gm.id}`,
+              title: grp ? `${gm.senderName} · ${grp.name}` : gm.senderName,
+              body: preview || 'New group message',
+              tag: `airhub-grp-${gm.groupId}`,
+              renotify: true,
+              vibrate: notificationPrefs.vibrationEnabled ? [160, 70, 160] : undefined,
+              silent: !notificationPrefs.soundEnabled,
+              data: {
+                kind: 'group-message',
+                groupId: gm.groupId,
+                section: 'chats',
+                url: `/?group=${encodeURIComponent(gm.groupId)}`,
+              },
             },
-          },
-          handleNotificationNavigation
-        );
+            handleNotificationNavigation
+          );
+        }
+        wakeDeviceForAlert({
+          title: grp ? `${gm.senderName} · ${grp.name}` : gm.senderName,
+          kind: 'message',
+          vibrationEnabled: notificationPrefs.vibrationEnabled,
+          skipVibration: true,
+          durationMs: 8000,
+        });
         playMessageNotificationChime(
           notificationPrefs.soundEnabled,
           notificationPrefs.vibrationEnabled
         );
+      } else {
+        playMessageInChatChime(notificationPrefs.soundEnabled);
       }
+    }
+
+    if (seenChanged) {
+      saveNotifiedMessageIds(currentUser.uid, seenLiveMsgIdsRef.current);
     }
   }, [
     currentUser?.uid,
@@ -1826,29 +2428,45 @@ export default function App() {
     blockedUids,
     mergedProfiles,
     allGroups,
+    conversations,
+    joinedGroups,
+    privateLoaded,
+    hydrationTick,
     notificationPrefs,
   ]);
 
-  // High-priority Push Notification for incoming 1:1 & Group Calls
+  // High-priority Wake Alert & Push Notification for incoming 1:1 & Group Calls
   useEffect(() => {
     if (!currentUser || !activeCall || !remoteCallUser) return;
     const isIncoming =
       activeCall.status === 'ringing' &&
+      !isCallSessionExpired(activeCall) &&
       activeCall.callerId !== currentUser.uid &&
       !(activeCall.activeParticipantIds || []).includes(currentUser.uid);
 
     if (!isIncoming) {
       void clearNotificationsByTag(`airhub-call-${activeCall.id}`);
+      releaseWakeLock('alert:call');
       return;
     }
 
     if (notifiedCallIdsRef.current.has(activeCall.id)) return;
     notifiedCallIdsRef.current.add(activeCall.id);
 
-    if (notificationPrefs.callPushEnabled) {
-      const callerTitle = activeCall.groupName || remoteCallUser.displayName;
+    const callerTitle = activeCall.groupName || remoteCallUser.displayName;
+    wakeDeviceForAlert({
+      title: `Incoming ${activeCall.mode === 'video' ? 'Video' : 'Voice'} Call · ${callerTitle}`,
+      kind: 'call',
+      vibrationEnabled: notificationPrefs.vibrationEnabled,
+      skipVibration: true,
+      durationMs: 35_000,
+    });
+
+    const alreadyShownBySw = seenSwPushEventIdsRef.current.has(`call:ring:${activeCall.id}`);
+    if (notificationPrefs.callPushEnabled && !alreadyShownBySw) {
       void deliverPushNotification(
         {
+          dedupeKey: `call:${activeCall.id}`,
           title: `Incoming ${activeCall.mode === 'video' ? 'Video' : 'Voice'} Call`,
           body: `${callerTitle} is calling you on AirHub`,
           tag: `airhub-call-${activeCall.id}`,
@@ -1864,6 +2482,10 @@ export default function App() {
             section: 'calls',
             url: '/?section=calls',
           },
+          actions: [
+            { action: 'answer', title: 'Answer' },
+            { action: 'decline', title: 'Decline' },
+          ],
         },
         handleNotificationNavigation
       );
@@ -1986,7 +2608,48 @@ export default function App() {
     }
   };
 
+  const handleGuestSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInAnonymously(auth);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Guest sign-in failed');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!firebaseUser || !privateLoaded) return;
+    const now = Date.now();
+    if (firebaseUser.isAnonymous && currentUser?.guestExpiresAtMs) {
+      if (now > currentUser.guestExpiresAtMs) {
+        toast.error('Guest session has expired (2-hour limit). Please sign in again.');
+        void handleSignOut();
+        return;
+      }
+    }
+    if (!firebaseUser.isAnonymous && !currentUser?.phoneVerified) {
+      if (!privateSettings?.phoneDeadlineAtMs) {
+        const deadline = now + 3 * 24 * 60 * 60 * 1000;
+        void backfillPhoneDeadlineIfMissing(firebaseUser.uid, deadline);
+      } else if (now > privateSettings.phoneDeadlineAtMs) {
+        if (privateSettings.accountStatus !== 'suspended') {
+          void markAccountSuspendedAndNotifyEmail(
+            firebaseUser.uid,
+            currentUser?.displayName || 'AirHub User',
+            privateSettings
+          );
+        }
+      }
+    }
+  }, [firebaseUser, currentUser, privateSettings, privateLoaded]);
+
   const handleSignOut = async () => {
+    stopIncomingCallRing();
+    stopOutgoingRingback();
+    await cleanupPushTokensOnSignOut(auth.currentUser);
     clearDerivedKeyCache();
     clearDecryptedAttachmentCache();
     aesKeyCacheRef.current.clear();
@@ -2006,7 +2669,9 @@ export default function App() {
       // ignore storage errors
     }
     if (currentUser && privateSettings) {
-      void updateUserChatTheme(currentUser.uid, privateSettings, toFirestoreThemeId(themeId));
+      void updateUserChatTheme(currentUser.uid, privateSettings, toFirestoreThemeId(themeId)).catch(
+        (err) => toast.error(formatAppError(err, 'Unable to save chat theme'))
+      );
     }
   };
 
@@ -2144,24 +2809,29 @@ export default function App() {
     setExtraPeers((prev) =>
       prev.some((p) => p.uid === targetPeer.uid) ? prev : [targetPeer, ...prev]
     );
-    const { checkMediaPermissionStatus } = await import('./lib/callTransport');
-    const perm = await checkMediaPermissionStatus();
-    const needsPrompt =
-      (mode === 'video' && (perm.camera !== 'granted' || perm.microphone !== 'granted')) ||
-      (mode === 'audio' && perm.microphone !== 'granted');
+    try {
+      const { checkMediaPermissionStatus } = await import('./lib/callTransport');
+      const perm = await checkMediaPermissionStatus();
+      const needsPrompt =
+        (mode === 'video' && (perm.camera !== 'granted' || perm.microphone !== 'granted')) ||
+        (mode === 'audio' && perm.microphone !== 'granted');
 
-    if (needsPrompt) {
-      setMediaPrompt({ mode, purpose: 'start-call', peerUid: targetPeer.uid });
-      return;
+      if (needsPrompt) {
+        setMediaPrompt({ mode, purpose: 'start-call', peerUid: targetPeer.uid });
+        return;
+      }
+
+      await startCallSessionDoc({
+        callerId: currentUser.uid,
+        callerDisplayName: currentUser.displayName,
+        calleeId: targetPeer.uid,
+        participantIds: [currentUser.uid, targetPeer.uid],
+        mode,
+        relayOnly: privateSettings.relayOnlyMode,
+      });
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to start call'));
     }
-
-    await startCallSessionDoc({
-      callerId: currentUser.uid,
-      calleeId: targetPeer.uid,
-      participantIds: [currentUser.uid, targetPeer.uid],
-      mode,
-      relayOnly: privateSettings.relayOnlyMode,
-    });
   };
 
   const handleRequestGroupCallStart = async (mode: 'audio' | 'video', grp: GroupDoc) => {
@@ -2172,44 +2842,79 @@ export default function App() {
       return;
     }
 
-    const { checkMediaPermissionStatus } = await import('./lib/callTransport');
-    const perm = await checkMediaPermissionStatus();
-    const needsPrompt =
-      (mode === 'video' && (perm.camera !== 'granted' || perm.microphone !== 'granted')) ||
-      (mode === 'audio' && perm.microphone !== 'granted');
+    try {
+      const { checkMediaPermissionStatus } = await import('./lib/callTransport');
+      const perm = await checkMediaPermissionStatus();
+      const needsPrompt =
+        (mode === 'video' && (perm.camera !== 'granted' || perm.microphone !== 'granted')) ||
+        (mode === 'audio' && perm.microphone !== 'granted');
 
-    if (needsPrompt) {
-      setMediaPrompt({ mode, purpose: 'start-group-call', group: grp });
-      return;
+      if (needsPrompt) {
+        setMediaPrompt({ mode, purpose: 'start-group-call', group: grp });
+        return;
+      }
+
+      await startCallSessionDoc({
+        callerId: currentUser.uid,
+        callerDisplayName: currentUser.displayName,
+        calleeId: otherMembers[0],
+        participantIds: grp.memberIds.slice(0, 12),
+        isGroupCall: true,
+        groupId: grp.id,
+        groupName: grp.name,
+        mode,
+        relayOnly: privateSettings.relayOnlyMode,
+      });
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to start group call'));
     }
-
-    await startCallSessionDoc({
-      callerId: currentUser.uid,
-      calleeId: otherMembers[0],
-      participantIds: grp.memberIds.slice(0, 12),
-      isGroupCall: true,
-      groupId: grp.id,
-      groupName: grp.name,
-      mode,
-      relayOnly: privateSettings.relayOnlyMode,
-    });
   };
 
   const handleRequestCallAccept = async (callId: string) => {
-    if (!activeCall || !currentUser) return;
-    const { checkMediaPermissionStatus } = await import('./lib/callTransport');
-    const perm = await checkMediaPermissionStatus();
-    const needsPrompt =
-      (activeCall.mode === 'video' &&
-        (perm.camera !== 'granted' || perm.microphone !== 'granted')) ||
-      (activeCall.mode === 'audio' && perm.microphone !== 'granted');
-
-    if (needsPrompt) {
-      setMediaPrompt({ mode: activeCall.mode, purpose: 'accept-call', callId });
+    if (!currentUser) return;
+    let targetCall = activeCall && activeCall.id === callId ? activeCall : null;
+    if (!targetCall) {
+      try {
+        const snap = await getDocFromServer(doc(db, 'calls', callId)).catch(() =>
+          getDoc(doc(db, 'calls', callId))
+        );
+        if (snap.exists()) {
+          targetCall = snap.data() as CallSessionDoc;
+        }
+      } catch {
+        targetCall = null;
+      }
+    }
+    if (!targetCall) {
+      toast.error('Incoming call no longer exists');
+      return;
+    }
+    if (targetCall.status === 'ended' || isCallSessionExpired(targetCall)) {
+      stopIncomingCallRing();
+      void clearNotificationsByTag(`airhub-call-${callId}`);
+      toast.info('This incoming call already ended or expired');
       return;
     }
 
-    await acceptCallSessionDoc(callId, currentUser.uid);
+    try {
+      const { checkMediaPermissionStatus } = await import('./lib/callTransport');
+      const perm = await checkMediaPermissionStatus();
+      const needsPrompt =
+        (targetCall.mode === 'video' &&
+          (perm.camera !== 'granted' || perm.microphone !== 'granted')) ||
+        (targetCall.mode === 'audio' && perm.microphone !== 'granted');
+
+      if (needsPrompt) {
+        setMediaPrompt({ mode: targetCall.mode, purpose: 'accept-call', callId });
+        return;
+      }
+
+      stopIncomingCallRing();
+      void clearNotificationsByTag(`airhub-call-${callId}`);
+      await acceptCallSessionDoc(callId, currentUser.uid);
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to join call'));
+    }
   };
 
   const handleConfirmMediaPermissions = async (selection: {
@@ -2225,16 +2930,44 @@ export default function App() {
     setMediaPrompt(null);
     if (!pending) return;
 
-    if (pending.purpose === 'start-call' && currentUser && privateSettings) {
+    if (pending.purpose === 'startup-setup' && currentUser) {
+      try {
+        localStorage.setItem(`airhub_startup_perm_done_${currentUser.uid}`, '1');
+      } catch {
+        // ignore
+      }
+      setShowPushBanner(getNotificationPermissionState() === 'default');
+      if (auth.currentUser && getNotificationPermissionState() === 'granted') {
+        void syncPushSubscription({ user: auth.currentUser, forceRefresh: true });
+      }
+      toast.success('Voice, video, and wake alerts are ready for calls');
+      try {
+        const bgKey = `airhub_bg_perm_done_${currentUser.uid}`;
+        if (
+          localStorage.getItem(bgKey) !== '1' &&
+          getNotificationPermissionState() !== 'granted'
+        ) {
+          localStorage.setItem(bgKey, '1');
+          setBackgroundPermOpen(true);
+        }
+      } catch {
+        // ignore
+      }
+    } else if (pending.purpose === 'start-call' && currentUser && privateSettings) {
       const targetUid = pending.peerUid || activePeer?.uid;
       if (targetUid) {
-        await startCallSessionDoc({
-          callerId: currentUser.uid,
-          calleeId: targetUid,
-          participantIds: [currentUser.uid, targetUid],
-          mode: selection.grantedMode,
-          relayOnly: privateSettings.relayOnlyMode,
-        });
+        try {
+          await startCallSessionDoc({
+            callerId: currentUser.uid,
+            callerDisplayName: currentUser.displayName,
+            calleeId: targetUid,
+            participantIds: [currentUser.uid, targetUid],
+            mode: selection.grantedMode,
+            relayOnly: privateSettings.relayOnlyMode,
+          });
+        } catch (err) {
+          toast.error(formatAppError(err, 'Unable to start call'));
+        }
       }
     } else if (
       pending.purpose === 'start-group-call' &&
@@ -2244,19 +2977,30 @@ export default function App() {
     ) {
       const others = pending.group.memberIds.filter((id) => id !== currentUser.uid);
       if (others.length > 0) {
-        await startCallSessionDoc({
-          callerId: currentUser.uid,
-          calleeId: others[0],
-          participantIds: pending.group.memberIds.slice(0, 12),
-          isGroupCall: true,
-          groupId: pending.group.id,
-          groupName: pending.group.name,
-          mode: selection.grantedMode,
-          relayOnly: privateSettings.relayOnlyMode,
-        });
+        try {
+          await startCallSessionDoc({
+            callerId: currentUser.uid,
+            callerDisplayName: currentUser.displayName,
+            calleeId: others[0],
+            participantIds: pending.group.memberIds.slice(0, 12),
+            isGroupCall: true,
+            groupId: pending.group.id,
+            groupName: pending.group.name,
+            mode: selection.grantedMode,
+            relayOnly: privateSettings.relayOnlyMode,
+          });
+        } catch (err) {
+          toast.error(formatAppError(err, 'Unable to start group call'));
+        }
       }
     } else if (pending.purpose === 'accept-call' && pending.callId && currentUser) {
-      await acceptCallSessionDoc(pending.callId, currentUser.uid);
+      stopIncomingCallRing();
+      void clearNotificationsByTag(`airhub-call-${pending.callId}`);
+      try {
+        await acceptCallSessionDoc(pending.callId, currentUser.uid);
+      } catch (err) {
+        toast.error(formatAppError(err, 'Unable to join call'));
+      }
     }
   };
 
@@ -2277,6 +3021,7 @@ export default function App() {
         <AuthScreen
           firebaseUser={firebaseUser}
           onGoogleSignIn={handleGoogleSignIn}
+          onGuestSignIn={handleGuestSignIn}
           onSignOut={handleSignOut}
           onProfileCreated={(privateKey) => {
             setMyPrivateKey(privateKey);
@@ -2638,10 +3383,18 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  unlockAudioEngine();
                   void requestPushNotificationPermission().then((res) => {
                     setShowPushBanner(false);
                     if (res === 'granted') {
-                      toast.success('Push notifications active for AirHub');
+                      if (auth.currentUser) {
+                        void syncPushSubscription({ user: auth.currentUser, forceRefresh: true });
+                      }
+                      playMessageNotificationChime(
+                        notificationPrefs.soundEnabled,
+                        notificationPrefs.vibrationEnabled
+                      );
+                      toast.success('Push notifications & sound alerts active for AirHub');
                     } else if (res === 'denied') {
                       toast.info('Notifications blocked — enable in site permissions');
                     }
@@ -2776,6 +3529,7 @@ export default function App() {
                   groups={joinedGroups}
                   onlineAccounts={onlineAccounts}
                   typingByAccount={effectiveTypingByAccount}
+                  activityByAccount={effectiveActivityByAccount}
                   unreadByPeer={unreadByPeer}
                   unreadByGroup={unreadByGroup}
                   blockedUids={blockedUids}
@@ -2877,7 +3631,7 @@ export default function App() {
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -10 }}
             transition={{ duration: 0.17, ease: [0.16, 1, 0.3, 1] }}
-            className="flex flex-1 min-h-0 overflow-hidden"
+            className="flex flex-1 min-w-0 w-full min-h-0 overflow-hidden"
           >
           {activePeer ? (
             <>
@@ -2885,14 +3639,17 @@ export default function App() {
                 key={activePeer.uid}
                 currentUser={currentUser}
                 peer={activePeer}
+                conversation={activeConversation}
                 messages={activeConversationMessages}
                 myPrivateKey={myPrivateKey}
                 conversationAesKey={activeConversationKey}
                 chatTheme={activeChatTheme}
                 isPeerOnline={onlineAccounts.includes(activePeer.uid)}
                 isPeerTyping={effectiveTypingByAccount[activePeer.uid] === currentUser.uid}
+                peerActivity={effectiveActivityByAccount[activePeer.uid] || 'idle'}
                 showInfoDrawer={showInfoDrawer}
                 contacts={contacts}
+                groups={allGroups}
                 onToggleInfoDrawer={() => setShowInfoDrawer((v) => !v)}
                 onBack={() => setSelectedPeerId('')}
                 onOptimisticMessage={handleOptimisticMessage}
@@ -2927,9 +3684,13 @@ export default function App() {
                 group={activeGroup}
                 messages={activeGroupMessages}
                 groupAesKey={activeGroupAesKey}
+                myPrivateKey={myPrivateKey}
                 chatTheme={activeChatTheme}
                 allUsers={mergedProfiles}
+                contacts={contacts}
+                groups={allGroups}
                 typingNames={activeGroupTypingNames}
+                typingActivities={activeGroupTypingActivities}
                 showInfoDrawer={showInfoDrawer}
                 onToggleInfoDrawer={() => setShowInfoDrawer((v) => !v)}
                 onBack={() => setSelectedGroupId('')}
@@ -2983,6 +3744,7 @@ export default function App() {
                     setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
                   }
                   onOpenAdmin={() => setAdminOpen(true)}
+                  onOpenPhoneVerify={() => setShowPhoneVerifyModal(true)}
                   onSignOut={() => void handleSignOut()}
                 />
               </Suspense>
@@ -3080,6 +3842,7 @@ export default function App() {
             onOpenMediaPermissions={() =>
               setMediaPrompt({ mode: 'video', purpose: 'test-devices' })
             }
+            onOpenBackgroundPermissions={() => setBackgroundPermOpen(true)}
             onNotificationPrefsChanged={(prefs) => setNotificationPrefs(prefs)}
             onKeysUpdated={(pk) => {
               setMyPrivateKey(pk);
@@ -3094,6 +3857,17 @@ export default function App() {
               setSettingsOpen(false);
               void handleSignOut();
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* Background Run & Battery Unrestricted Prompt */}
+      {backgroundPermOpen && (
+        <Suspense fallback={null}>
+          <BackgroundPermissionModal
+            open={backgroundPermOpen}
+            onOpenChange={setBackgroundPermOpen}
+            firebaseUser={firebaseUser}
           />
         </Suspense>
       )}
@@ -3167,6 +3941,7 @@ export default function App() {
         <Suspense fallback={null}>
           <MediaPermissionModal
             mode={mediaPrompt.mode}
+            startupSetup={mediaPrompt.purpose === 'startup-setup'}
             initialAudioId={selectedMediaDevices.audioDeviceId}
             initialVideoId={selectedMediaDevices.videoDeviceId}
             actionLabel={
@@ -3174,6 +3949,8 @@ export default function App() {
                 ? 'Start Call'
                 : mediaPrompt.purpose === 'accept-call'
                 ? 'Join Call'
+                : mediaPrompt.purpose === 'startup-setup'
+                ? 'Finish Setup'
                 : 'Save Device Choice'
             }
             onConfirm={(sel) => void handleConfirmMediaPermissions(sel)}
@@ -3202,6 +3979,32 @@ export default function App() {
           </Suspense>
         )}
       </AnimatePresence>
+
+      {currentUser && privateSettings && (
+        <PhoneVerificationModal
+          open={
+            (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
+             Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs)) ||
+            showPhoneVerifyModal
+          }
+          mode={
+            (Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.accountStatus === 'suspended') ||
+             Boolean(!firebaseUser?.isAnonymous && !currentUser.phoneVerified && privateSettings.phoneDeadlineAtMs && Date.now() > privateSettings.phoneDeadlineAtMs))
+              ? 'suspended-gate'
+              : 'modal'
+          }
+          userEmail={firebaseUser?.email || ''}
+          currentPhoneNumber={privateSettings.phoneNumber}
+          deadlineAtMs={privateSettings.phoneDeadlineAtMs}
+          onVerified={async (e164Phone) => {
+            await recordPhoneVerifiedSuccess(currentUser.uid, e164Phone);
+            setShowPhoneVerifyModal(false);
+            toast.success('Phone number verified successfully!');
+          }}
+          onClose={() => setShowPhoneVerifyModal(false)}
+          onSignOut={() => void handleSignOut()}
+        />
+      )}
 
       <OfflineIndicator />
       <Toaster richColors position="top-center" />

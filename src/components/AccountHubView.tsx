@@ -3,11 +3,13 @@ import {
   BellRing,
   Camera,
   ChevronRight,
+  Clock,
   Copy,
   KeyRound,
   LogOut,
   Moon,
   Palette,
+  Phone,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -16,7 +18,12 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { BADGE_TIER_CONFIG, UserPrivateAccount, UserPublicProfile } from '../types/chat';
+import {
+  BADGE_TIER_CONFIG,
+  PHONE_VERIFICATION_GRACE_MS,
+  UserPrivateAccount,
+  UserPublicProfile,
+} from '../types/chat';
 import { AirHubThemeId, getAirHubTheme } from '../lib/chatThemes';
 import { keyFingerprint } from '../lib/e2ee';
 import { getAppBuildId } from '../lib/pwaUpdater';
@@ -35,6 +42,8 @@ interface AccountHubViewProps {
   onOpenQr: () => void;
   onOpenSettings: () => void;
   onOpenMediaPermissions: () => void;
+  onOpenPhoneVerify?: () => void;
+  onUpgradeGuest?: () => Promise<void>;
   onOpenAdmin: () => void;
   onSignOut: () => void;
 }
@@ -49,6 +58,8 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
   onOpenQr,
   onOpenSettings,
   onOpenMediaPermissions,
+  onOpenPhoneVerify,
+  onUpgradeGuest,
   onOpenAdmin,
   onSignOut,
 }) => {
@@ -170,6 +181,75 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
             </div>
           </div>
 
+          {currentUser.isGuest ? (
+            <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold">2-Hour Guest Session</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {currentUser.guestExpiresAtMs
+                      ? `Expires at ${new Date(currentUser.guestExpiresAtMs).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}. No email or phone required.`
+                      : 'Guest accounts expire after 2 hours.'}
+                  </p>
+                </div>
+              </div>
+              {onUpgradeGuest && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-9 rounded-full shrink-0"
+                  onClick={() => void onUpgradeGuest()}
+                >
+                  Link Google
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-card border border-border p-4 flex items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <Phone className="w-5 h-5 text-primary shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold">
+                    {privateSettings.phoneVerifiedAtMs
+                      ? 'Phone Number Verified'
+                      : 'Phone Verification Required'}
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {privateSettings.phoneVerifiedAtMs
+                      ? `${privateSettings.phoneNumber || 'Verified'} · Hidden unless you permit a contact`
+                      : (() => {
+                          const deadline =
+                            privateSettings.phoneDeadlineAtMs ||
+                            Date.now() + PHONE_VERIFICATION_GRACE_MS;
+                          const remHours = Math.max(
+                            0,
+                            Math.ceil((deadline - Date.now()) / (60 * 60 * 1000))
+                          );
+                          return remHours >= 24
+                            ? `Verify within ${Math.ceil(remHours / 24)} day(s) via OTP to avoid suspension.`
+                            : `Verify within ${remHours} hour(s) via OTP to avoid suspension.`;
+                        })()}
+                  </p>
+                </div>
+              </div>
+              {onOpenPhoneVerify && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={privateSettings.phoneVerifiedAtMs ? 'outline' : 'default'}
+                  className="h-9 rounded-full shrink-0"
+                  onClick={onOpenPhoneVerify}
+                >
+                  {privateSettings.phoneVerifiedAtMs ? 'Change' : 'Verify OTP'}
+                </Button>
+              )}
+            </div>
+          )}
+
           {/* Access Tier Banner */}
           {activeTier && (
             <div className="rounded-2xl bg-card border border-border p-4 flex items-center justify-between gap-3">
@@ -283,7 +363,9 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
               <KeyRound className="w-5 h-5 text-primary shrink-0" />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold">Privacy &amp; Encryption Keys</p>
-                <p className="text-xs text-muted-foreground">{privateSettings.email}</p>
+                <p className="text-xs text-muted-foreground">
+                  {privateSettings.email || 'Guest session'}
+                </p>
               </div>
               <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
             </button>

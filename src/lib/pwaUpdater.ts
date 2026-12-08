@@ -2,9 +2,11 @@ import { registerSW } from 'virtual:pwa-register';
 import { realtimeClient } from './realtimeClient';
 
 declare const __APP_BUILD_ID__: string;
+declare const __IS_DEV_SERVER__: boolean;
 
 const CURRENT_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
-const IS_DEV = import.meta.env.DEV;
+const IS_DEV =
+  typeof __IS_DEV_SERVER__ !== 'undefined' ? __IS_DEV_SERVER__ : import.meta.env.DEV;
 const RELOAD_TS_KEY = 'airhub_pwa_last_reload_ts';
 const RELOAD_TARGET_KEY = 'airhub_pwa_last_reload_target';
 
@@ -158,8 +160,13 @@ export function initInstantPwaUpdater(): void {
   if (!('serviceWorker' in navigator)) return;
 
   if (IS_DEV) {
-    // In Vite dev mode, register SW cleanly without triggering auto-reload loops
-    registerSW({ immediate: true });
+    // In Vite dev mode, register unified push/notification SW cleanly without triggering auto-reload loops
+    void navigator.serviceWorker
+      .register('/sw-notifications.js', { scope: '/' })
+      .then((reg) => {
+        swRegistration = reg;
+      })
+      .catch(() => {});
     return;
   }
 

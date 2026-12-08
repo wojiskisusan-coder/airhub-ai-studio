@@ -7,6 +7,7 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
+import VDONinja from '@vdoninja/sdk';
 import { CallTransportStats, MediaDeviceChoices, RemotePeerMedia } from '../types/chat';
 import { db } from './firebase';
 import { realtimeClient } from './realtimeClient';
@@ -215,6 +216,7 @@ export interface CallTransportCallbacks {
 
 interface StartCallParams {
   callId: string;
+  roomToken?: string;
   myUid: string;
   participantIds: string[];
   displayName: string;
@@ -259,8 +261,34 @@ interface PeerMeshEntry {
   screenSharing: boolean;
 }
 
+interface VdoPeerState {
+  uid: string;
+  stream: MediaStream;
+  uuid: string | null;
+  streamID: string | null;
+  connected: boolean;
+  relayed: boolean;
+  micMuted: boolean;
+  camMuted: boolean;
+  screenSharing: boolean;
+}
+
 export class ResilientCallTransport {
   private peers = new Map<string, PeerMeshEntry>();
+  private effectiveStreams = new Map<string, MediaStream>();
+  private effectiveVersions = new Map<string, number>();
+
+  private vdo: VDONinja | null = null;
+  private vdoRoomName = '';
+  private vdoMyStreamId = '';
+  private vdoPublishing = false;
+  private vdoPublishedAudioTrack: MediaStreamTrack | null = null;
+  private vdoPublishedVideoTrack: MediaStreamTrack | null = null;
+  private vdoStreamIdToUid = new Map<string, string>();
+  private vdoUuidToUid = new Map<string, string>();
+  private vdoViewedStreams = new Set<string>();
+  private vdoPeers = new Map<string, VdoPeerState>();
+
   private localStream: MediaStream | null = null;
   private turnServers: RTCIceServer[] = FALLBACK_TURN_SERVERS;
   private startParams: StartCallParams | null = null;
@@ -272,6 +300,8 @@ export class ResilientCallTransport {
   private screenSharing = false;
   private currentFacingMode: 'user' | 'environment' = 'user';
   private currentVideoDeviceId = '';
+  private activeCastCleanup: (() => void) | null = null;
+  private preservedMicTracks: MediaStreamTrack[] = [];
 
   private statsTimer: number | null = null;
   private wsUnsub: (() => void) | null = null;
@@ -282,6 +312,101 @@ export class ResilientCallTransport {
 
   constructor(callbacks: CallTransportCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private getVdoStreamId(uid: string): string {
+    return `ah_${sanitizeToken(uid).slice(0, 44)}`;
+  }
+
+  private refreshVdoIdentityMaps(): void {
+    if (!this.startParams) return;
+    for (const uid of this.participantSet) {
+      if (uid) {
+        this.vdoStreamIdToUid.set(this.getVdoStreamId(uid), uid);
+      }
+    }
+  }
+
+  private resolveVdoPeerUid(streamID?: string | null, uuid?: string | null): string | null {
+    if (uuid && this.vdoUuidToUid.has(uuid)) {
+      return this.vdoUuidToUid.get(uuid)!;
+    }
+    if (streamID) {
+      const clean = streamID.split(':')[0];
+      if (this.vdoStreamIdToUid.has(clean)) {
+        return this.vdoStreamIdToUid.get(clean)!;
+      }
+      if (clean.startsWith('ah_')) {
+        const token = clean.slice(3);
+        for (const uid of this.participantSet) {
+          if (uid !== this.startParams?.myUid && sanitizeToken(uid).slice(0, 44) === token) {
+            this.vdoStreamIdToUid.set(clean, uid);
+            return uid;
+          }
+        }
+      }
+    }
+    // 1:1 fallback if only one remote participant exists
+    const targets = this.getTargetPeerIds();
+    if (targets.length === 1 && streamID !== this.vdoMyStreamId) {
+      return targets[0];
+    }
+    return null;
+  }
+
+  private syncEffectivePeerStream(uid: string): MediaStream {
+    let out = this.effectiveStreams.get(uid);
+    if (!out) {
+      out = new MediaStream();
+      this.effectiveStreams.set(uid, out);
+    }
+
+    const vdoEntry = this.vdoPeers.get(uid);
+    const direct = this.peers.get(uid);
+
+    const pickLive = (kind: 'audio' | 'video'): MediaStreamTrack | null => {
+      const vdoTracks = vdoEntry ? vdoEntry.stream.getTracks().filter((t) => t.kind === kind) : [];
+      const directTracks = direct ? direct.remoteStream.getTracks().filter((t) => t.kind === kind) : [];
+
+      const vdoFlowing = vdoTracks.find((t) => t.readyState === 'live' && !t.muted);
+      if (vdoFlowing) return vdoFlowing;
+
+      const directFlowing = directTracks.find((t) => t.readyState === 'live' && !t.muted);
+      if (directFlowing) return directFlowing;
+
+      const vdoLive = vdoTracks.find((t) => t.readyState === 'live');
+      if (vdoLive) return vdoLive;
+
+      const directLive = directTracks.find((t) => t.readyState === 'live');
+      if (directLive) return directLive;
+
+      return vdoTracks[0] || directTracks[0] || null;
+    };
+
+    const nextAudio = pickLive('audio');
+    const nextVideo = pickLive('video');
+    const desiredIds = new Set(
+      [nextAudio?.id, nextVideo?.id].filter((id): id is string => Boolean(id))
+    );
+
+    let changed = false;
+    for (const existing of [...out.getTracks()]) {
+      if (!desiredIds.has(existing.id)) {
+        out.removeTrack(existing);
+        changed = true;
+      }
+    }
+    for (const track of [nextAudio, nextVideo]) {
+      if (track && !out.getTracks().some((t) => t.id === track.id)) {
+        out.addTrack(track);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.effectiveVersions.set(uid, (this.effectiveVersions.get(uid) || 0) + 1);
+    }
+    return out;
   }
 
   private dispatchSignal(payload: {
@@ -382,16 +507,38 @@ export class ResilientCallTransport {
 
   private emitPeers(): void {
     if (this.destroyed) return;
-    const list: RemotePeerMedia[] = Array.from(this.peers.values()).map((entry) => ({
-      uid: entry.uid,
-      stream: entry.remoteStream,
-      mediaVersion: entry.mediaVersion,
-      connectionState: entry.pc.connectionState || 'connecting',
-      relayed: entry.relayed,
-      micMuted: entry.micMuted,
-      camMuted: entry.camMuted,
-      screenSharing: entry.screenSharing,
-    }));
+    const allUids = new Set<string>([
+      ...this.peers.keys(),
+      ...this.vdoPeers.keys(),
+    ]);
+
+    const list: RemotePeerMedia[] = Array.from(allUids).map((uid) => {
+      const direct = this.peers.get(uid);
+      const vdoEntry = this.vdoPeers.get(uid);
+      const stream = this.syncEffectivePeerStream(uid);
+      const vdoHasTracks = Boolean(
+        vdoEntry && vdoEntry.stream.getTracks().some((t) => t.readyState === 'live')
+      );
+      const connectionState: RTCPeerConnectionState | 'connecting' =
+        vdoEntry?.connected || vdoHasTracks
+          ? 'connected'
+          : direct?.pc.connectionState || 'connecting';
+
+      return {
+        uid,
+        stream,
+        mediaVersion:
+          (this.effectiveVersions.get(uid) || 0) + (direct?.mediaVersion || 0),
+        connectionState,
+        relayed: Boolean(vdoEntry?.relayed || direct?.relayed),
+        micMuted: vdoHasTracks ? Boolean(vdoEntry?.micMuted) : Boolean(direct?.micMuted),
+        camMuted: vdoHasTracks ? Boolean(vdoEntry?.camMuted) : Boolean(direct?.camMuted),
+        screenSharing: vdoHasTracks
+          ? Boolean(vdoEntry?.screenSharing)
+          : Boolean(direct?.screenSharing),
+      };
+    });
+
     this.callbacks.onPeersChanged?.(list);
 
     // Legacy 1:1 convenience callback (first connected peer)
@@ -419,7 +566,18 @@ export class ResilientCallTransport {
     this.callActive = active;
     if (active && !this.destroyed && this.startParams) {
       this.syncMeshPeers();
+      const targets = this.getTargetPeerIds();
+      if (targets.length > 0) {
+        this.dispatchSignal({
+          targetIds: targets,
+          kind: 'join',
+          forceRelay: this.startParams.relayOnly,
+        });
+      }
       this.broadcastMediaState();
+      if (this.vdo && this.vdo.state.roomJoined && !this.vdoPublishing && this.localStream) {
+        void this.publishStreamToVdo(this.localStream);
+      }
     }
   }
 
@@ -432,6 +590,7 @@ export class ResilientCallTransport {
         changed = true;
       }
     }
+    this.refreshVdoIdentityMaps();
     if (changed && this.callActive) {
       this.syncMeshPeers();
       this.broadcastMediaState();
@@ -460,6 +619,20 @@ export class ResilientCallTransport {
         });
       }
     }
+    if (this.vdo && this.vdo.state.connected) {
+      try {
+        this.vdo.sendData({
+          type: 'airhub-media-state',
+          uid: this.startParams.myUid,
+          streamID: this.vdoMyStreamId,
+          micMuted: this.micMuted,
+          camMuted: this.camMuted,
+          screenSharing: this.screenSharing,
+        });
+      } catch {
+        // VDO data channel not open yet
+      }
+    }
   }
 
   async start(params: StartCallParams): Promise<{
@@ -477,6 +650,9 @@ export class ResilientCallTransport {
     this.currentFacingMode = 'user';
     this.currentVideoDeviceId = params.videoDeviceId || '';
     this.participantSet = new Set(params.participantIds.filter(Boolean));
+    this.vdoMyStreamId = this.getVdoStreamId(params.myUid);
+    this.vdoRoomName = sanitizeToken(params.roomToken || `airhub_${params.callId}`).slice(0, 64);
+    this.refreshVdoIdentityMaps();
 
     const [media, turnList] = await Promise.all([
       requestDeviceMedia({
@@ -591,6 +767,9 @@ export class ResilientCallTransport {
       connectedPeerCount: 0,
     });
 
+    // Start production @vdoninja/sdk signaling & relay mesh in parallel with direct WebRTC fallback
+    void this.startVdoNinjaTransport(params, media.stream);
+
     if (this.callActive) {
       this.syncMeshPeers();
       const targets = this.getTargetPeerIds();
@@ -606,6 +785,257 @@ export class ResilientCallTransport {
 
     this.startStatsLoop();
     return output;
+  }
+
+  private async publishStreamToVdo(stream: MediaStream): Promise<void> {
+    if (!this.vdo || this.destroyed || this.vdoPublishing || !this.startParams) return;
+    if (stream.getTracks().length === 0) return;
+    this.vdoPublishing = true;
+    try {
+      await this.vdo.publish(stream, {
+        room: this.vdoRoomName,
+        streamID: this.vdoMyStreamId,
+        label: this.startParams.displayName,
+        password: this.startParams.roomToken || this.startParams.callId,
+      });
+      this.vdoPublishedAudioTrack = stream.getAudioTracks()[0] || null;
+      this.vdoPublishedVideoTrack = stream.getVideoTracks()[0] || null;
+    } catch {
+      this.vdoPublishing = false;
+    }
+  }
+
+  private ensureVdoPeerEntry(uid: string, uuid: string | null, streamID: string | null): VdoPeerState {
+    let existing = this.vdoPeers.get(uid);
+    if (!existing) {
+      existing = {
+        uid,
+        stream: new MediaStream(),
+        uuid,
+        streamID,
+        connected: false,
+        relayed: Boolean(this.startParams?.relayOnly),
+        micMuted: false,
+        camMuted: this.startParams?.mode === 'audio',
+        screenSharing: false,
+      };
+      this.vdoPeers.set(uid, existing);
+    } else {
+      if (uuid) existing.uuid = uuid;
+      if (streamID) existing.streamID = streamID;
+    }
+    return existing;
+  }
+
+  private async requestVdoView(streamID?: string | null, uuid?: string | null): Promise<void> {
+    if (!this.vdo || this.destroyed || !streamID) return;
+    const cleanId = streamID.split(':')[0];
+    if (!cleanId || cleanId === this.vdoMyStreamId || this.vdoViewedStreams.has(cleanId)) return;
+
+    const mappedUid = this.resolveVdoPeerUid(cleanId, uuid);
+    if (mappedUid && uuid) {
+      this.vdoUuidToUid.set(uuid, mappedUid);
+    }
+    if (mappedUid) {
+      this.ensureVdoPeerEntry(mappedUid, uuid || null, cleanId);
+    }
+
+    this.vdoViewedStreams.add(cleanId);
+    try {
+      await this.vdo.view(cleanId, {
+        audio: true,
+        video: true,
+        label: this.startParams?.displayName || 'AirHub',
+      });
+    } catch {
+      this.vdoViewedStreams.delete(cleanId);
+    }
+  }
+
+  private async startVdoNinjaTransport(params: StartCallParams, stream: MediaStream): Promise<void> {
+    if (this.destroyed || typeof window === 'undefined') return;
+    try {
+      const vdo = new VDONinja({
+        host: 'wss://wss.vdo.ninja',
+        room: this.vdoRoomName,
+        password: params.roomToken || params.callId,
+        salt: 'vdo.ninja',
+        label: params.displayName,
+        meta: { uid: params.myUid, callId: params.callId },
+        forceTURN: params.relayOnly,
+        autoRecover: true,
+        autoRelay: true,
+        disconnectGracePeriod: 3500,
+        connectionTimeout: 12000,
+        recoveryTimeout: 8000,
+        relayRestoreDelay: 35000,
+        turnServers: this.turnServers.length > 0 ? this.turnServers : null,
+      });
+      this.vdo = vdo;
+
+      vdo.on('listing', (evt) => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        const detail = evt.detail as {
+          streamID?: string;
+          uuid?: string;
+          list?: Array<string | { streamID?: string; UUID?: string; uuid?: string }>;
+        };
+        if (detail?.streamID) {
+          void this.requestVdoView(detail.streamID, detail.uuid);
+        }
+        if (Array.isArray(detail?.list)) {
+          for (const item of detail.list) {
+            const sid = typeof item === 'string' ? item : item?.streamID;
+            const pid = typeof item === 'string' ? null : item?.UUID || item?.uuid || null;
+            if (sid) void this.requestVdoView(sid, pid);
+          }
+        }
+      });
+
+      vdo.on('videoaddedtoroom', (evt) => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        const detail = (evt as CustomEvent<{ streamID?: string; uuid?: string }>).detail;
+        if (detail?.streamID) {
+          void this.requestVdoView(detail.streamID, detail.uuid);
+        }
+      });
+
+      vdo.on('peerConnected', (evt) => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        const { uuid } = evt.detail;
+        const peerUid = this.resolveVdoPeerUid(null, uuid);
+        if (peerUid) {
+          const entry = this.ensureVdoPeerEntry(peerUid, uuid, null);
+          entry.connected = true;
+          this.emitPeers();
+        }
+        try {
+          vdo.sendData({
+            type: 'airhub-peer-hello',
+            uid: params.myUid,
+            streamID: this.vdoMyStreamId,
+            micMuted: this.micMuted,
+            camMuted: this.camMuted,
+            screenSharing: this.screenSharing,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      vdo.on('dataChannelOpen', () => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        try {
+          vdo.sendData({
+            type: 'airhub-peer-hello',
+            uid: params.myUid,
+            streamID: this.vdoMyStreamId,
+            micMuted: this.micMuted,
+            camMuted: this.camMuted,
+            screenSharing: this.screenSharing,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      vdo.on('dataReceived', (evt) => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        const detail = evt.detail as { data?: unknown; uuid?: string; streamID?: string | null };
+        const msg = detail?.data as
+          | {
+              type?: string;
+              uid?: string;
+              streamID?: string;
+              micMuted?: boolean;
+              camMuted?: boolean;
+              screenSharing?: boolean;
+            }
+          | undefined;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.uid && msg.uid !== params.myUid) {
+          if (detail.uuid) this.vdoUuidToUid.set(detail.uuid, msg.uid);
+          if (msg.streamID) this.vdoStreamIdToUid.set(msg.streamID.split(':')[0], msg.uid);
+          const entry = this.ensureVdoPeerEntry(
+            msg.uid,
+            detail.uuid || null,
+            msg.streamID || detail.streamID || null
+          );
+          if (msg.type === 'airhub-peer-hello' || msg.type === 'airhub-media-state') {
+            if (msg.micMuted !== undefined) entry.micMuted = Boolean(msg.micMuted);
+            if (msg.camMuted !== undefined) entry.camMuted = Boolean(msg.camMuted);
+            if (msg.screenSharing !== undefined) entry.screenSharing = Boolean(msg.screenSharing);
+            this.emitPeers();
+          }
+        }
+      });
+
+      vdo.on('track', (evt) => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        const { track, uuid, streamID } = evt.detail;
+        const peerUid = this.resolveVdoPeerUid(streamID, uuid);
+        if (!peerUid) return;
+        if (uuid) this.vdoUuidToUid.set(uuid, peerUid);
+        if (streamID) this.vdoStreamIdToUid.set(streamID.split(':')[0], peerUid);
+
+        const entry = this.ensureVdoPeerEntry(peerUid, uuid || null, streamID || null);
+        entry.connected = true;
+
+        for (const old of [...entry.stream.getTracks()]) {
+          if (old.kind === track.kind && old.id !== track.id) {
+            entry.stream.removeTrack(old);
+          }
+        }
+        if (!entry.stream.getTracks().some((t) => t.id === track.id)) {
+          entry.stream.addTrack(track);
+        }
+        if (track.kind === 'video') {
+          entry.camMuted = false;
+        }
+
+        const bump = () => {
+          if (this.destroyed || this.vdo !== vdo) return;
+          this.effectiveVersions.set(peerUid, (this.effectiveVersions.get(peerUid) || 0) + 1);
+          this.emitPeers();
+        };
+        track.addEventListener('unmute', bump);
+        track.addEventListener('mute', bump);
+        track.addEventListener('ended', bump);
+        bump();
+      });
+
+      vdo.on('peerDisconnected', (evt) => {
+        if (this.destroyed || this.vdo !== vdo) return;
+        const peerUid = this.resolveVdoPeerUid(null, evt.detail.uuid);
+        if (!peerUid) return;
+        const entry = this.vdoPeers.get(peerUid);
+        if (entry) {
+          entry.connected = false;
+          this.emitPeers();
+        }
+      });
+
+      await vdo.connect();
+      if (this.destroyed || this.vdo !== vdo) {
+        await vdo.disconnect().catch(() => {});
+        return;
+      }
+
+      await vdo.joinRoom({
+        room: this.vdoRoomName,
+        password: params.roomToken || params.callId,
+      });
+      if (this.destroyed || this.vdo !== vdo) {
+        await vdo.disconnect().catch(() => {});
+        return;
+      }
+
+      if (stream.getTracks().length > 0) {
+        await this.publishStreamToVdo(stream);
+      }
+    } catch {
+      // Fallback to direct WebRTC + Firestore/WS TURN mesh if VDO.Ninja signaling host is unreachable
+    }
   }
 
   private syncMeshPeers(): void {
@@ -666,9 +1096,8 @@ export class ResilientCallTransport {
     const localAudio = this.localStream?.getAudioTracks()[0] || null;
     const localVideo = this.localStream?.getVideoTracks()[0] || null;
 
-    if (!fromIncomingSignal) {
-      // Pre-allocate both audio & video sendrecv transceivers so mid-call video upgrades & screen shares
-      // only require sender.replaceTrack() with zero SDP renegotiation failures!
+    if (!fromIncomingSignal && !isPolite) {
+      // Impolite peer acts as SDP offerer with pre-allocated sendrecv transceivers
       const audioTransceiver = pc.addTransceiver('audio', {
         direction: 'sendrecv',
         streams: this.localStream ? [this.localStream] : undefined,
@@ -686,15 +1115,9 @@ export class ResilientCallTransport {
       if (localVideo) {
         await entry.videoSender.replaceTrack(localVideo).catch(() => {});
       }
-    } else {
-      // Answering peer binds tracks to transceivers after setRemoteDescription; attach if present
-      if (localAudio && this.localStream) {
-        entry.audioSender = pc.addTrack(localAudio, this.localStream);
-      }
-      if (localVideo && this.localStream) {
-        entry.videoSender = pc.addTrack(localVideo, this.localStream);
-      }
     }
+    // Polite / answering peers MUST NOT add unassociated transceivers prior to setRemoteDescription(offer);
+    // bindAnswerSenders attaches outbound audio/video directly to the SDP-bound transceivers (t.mid !== null).
 
     pc.ontrack = (evt) => {
       if (this.destroyed || this.peers.get(peerUid) !== entry) return;
@@ -792,25 +1215,50 @@ export class ResilientCallTransport {
     }
   }
 
-  private bindAnswerSenders(entry: PeerMeshEntry): void {
+  private async bindAnswerSenders(entry: PeerMeshEntry): Promise<void> {
     const transceivers = entry.pc.getTransceivers();
-    const audioTr = transceivers.find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
-    const videoTr = transceivers.find((t) => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video');
+    const pickBound = (kind: 'audio' | 'video') =>
+      transceivers.find(
+        (t) =>
+          t.mid !== null &&
+          (t.receiver.track?.kind === kind || t.sender.track?.kind === kind)
+      ) ||
+      transceivers.find(
+        (t) => t.receiver.track?.kind === kind || t.sender.track?.kind === kind
+      );
+
+    const audioTr = pickBound('audio');
+    const videoTr = pickBound('video');
 
     if (audioTr) {
-      if (audioTr.direction === 'recvonly') audioTr.direction = 'sendrecv';
+      if (audioTr.direction === 'recvonly' || audioTr.direction === 'inactive') {
+        audioTr.direction = 'sendrecv';
+      }
       entry.audioSender = audioTr.sender;
       const localAudio = this.localStream?.getAudioTracks()[0] || null;
       if (localAudio && audioTr.sender.track !== localAudio) {
-        void audioTr.sender.replaceTrack(localAudio).catch(() => {});
+        await audioTr.sender.replaceTrack(localAudio).catch(() => {});
+      }
+    } else {
+      const localAudio = this.localStream?.getAudioTracks()[0] || null;
+      if (localAudio && this.localStream) {
+        entry.audioSender = entry.pc.addTrack(localAudio, this.localStream);
       }
     }
+
     if (videoTr) {
-      if (videoTr.direction === 'recvonly') videoTr.direction = 'sendrecv';
+      if (videoTr.direction === 'recvonly' || videoTr.direction === 'inactive') {
+        videoTr.direction = 'sendrecv';
+      }
       entry.videoSender = videoTr.sender;
       const localVideo = this.localStream?.getVideoTracks()[0] || null;
       if (localVideo && videoTr.sender.track !== localVideo) {
-        void videoTr.sender.replaceTrack(localVideo).catch(() => {});
+        await videoTr.sender.replaceTrack(localVideo).catch(() => {});
+      }
+    } else {
+      const localVideo = this.localStream?.getVideoTracks()[0] || null;
+      if (localVideo && this.localStream) {
+        entry.videoSender = entry.pc.addTrack(localVideo, this.localStream);
       }
     }
   }
@@ -889,7 +1337,7 @@ export class ResilientCallTransport {
         }
 
         await entry.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-        this.bindAnswerSenders(entry);
+        await this.bindAnswerSenders(entry);
 
         for (const cand of entry.pendingIce) {
           await entry.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
@@ -925,14 +1373,46 @@ export class ResilientCallTransport {
   }
 
   private async replaceTrackAcrossPeers(kind: 'audio' | 'video', newTrack: MediaStreamTrack | null): Promise<void> {
+    if (this.vdo && this.vdoPublishing) {
+      const prevTrack = kind === 'audio' ? this.vdoPublishedAudioTrack : this.vdoPublishedVideoTrack;
+      try {
+        if (prevTrack && newTrack && prevTrack.id !== newTrack.id) {
+          await this.vdo.replaceTrack(prevTrack, newTrack);
+          if (kind === 'audio') this.vdoPublishedAudioTrack = newTrack;
+          else this.vdoPublishedVideoTrack = newTrack;
+        } else if (!prevTrack && newTrack && this.localStream) {
+          await this.vdo.addTrack(newTrack, this.localStream);
+          if (kind === 'audio') this.vdoPublishedAudioTrack = newTrack;
+          else this.vdoPublishedVideoTrack = newTrack;
+        }
+      } catch {
+        // Ignore VDO track sync error when disconnected
+      }
+    } else if (this.vdo && this.vdo.state.roomJoined && !this.vdoPublishing && this.localStream && newTrack) {
+      void this.publishStreamToVdo(this.localStream);
+    }
+
     for (const entry of this.peers.values()) {
+      const boundTr = entry.pc.getTransceivers().find(
+        (t) =>
+          t.mid !== null &&
+          (t.receiver.track?.kind === kind || t.sender.track?.kind === kind)
+      );
       const targetSender =
-        kind === 'audio'
-          ? entry.audioSender || entry.pc.getSenders().find((s) => s.track?.kind === 'audio')
-          : entry.videoSender || entry.pc.getSenders().find((s) => s.track?.kind === 'video');
+        (kind === 'audio' ? entry.audioSender : entry.videoSender) ||
+        boundTr?.sender ||
+        entry.pc.getSenders().find((s) => s.track?.kind === kind);
 
       if (targetSender) {
+        let needsOffer = false;
+        if (boundTr && (boundTr.direction === 'recvonly' || boundTr.direction === 'inactive') && newTrack) {
+          boundTr.direction = 'sendrecv';
+          needsOffer = true;
+        }
         await targetSender.replaceTrack(newTrack).catch(() => {});
+        if (needsOffer) {
+          await this.sendOffer(entry).catch(() => {});
+        }
       } else if (newTrack && this.localStream) {
         const added = entry.pc.addTrack(newTrack, this.localStream);
         if (kind === 'audio') entry.audioSender = added;
@@ -1117,37 +1597,141 @@ export class ResilientCallTransport {
     return merged;
   }
 
-  async startScreenShare(onBrowserStop: (restoredStream: MediaStream) => void): Promise<MediaStream | null> {
+  private async acquireFullDeviceDisplayStream(includeAudio: boolean): Promise<MediaStream> {
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      throw new Error('Screen sharing is not supported in this browser.');
+      throw new Error('Display capture API is unavailable in this browser.');
     }
 
-    const displayStream = await navigator.mediaDevices.getDisplayMedia({
-      video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
-      audio: false,
-    });
-    const screenTrack = displayStream.getVideoTracks()[0];
-    if (!screenTrack) return null;
+    const attempts: DisplayMediaStreamOptions[] = includeAudio
+      ? [
+          {
+            video: {
+              displaySurface: 'monitor',
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 },
+            } as MediaTrackConstraints,
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            },
+            surfaceSwitching: 'include',
+            selfBrowserSurface: 'exclude',
+            systemAudio: 'include',
+            monitorTypeSurfaces: 'include',
+          } as DisplayMediaStreamOptions,
+          {
+            video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+            audio: true,
+          },
+          {
+            video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+            audio: false,
+          },
+          { video: true, audio: false },
+        ]
+      : [
+          {
+            video: {
+              displaySurface: 'monitor',
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 },
+            } as MediaTrackConstraints,
+            audio: false,
+            surfaceSwitching: 'include',
+            selfBrowserSurface: 'exclude',
+            monitorTypeSurfaces: 'include',
+          } as DisplayMediaStreamOptions,
+          { video: true, audio: false },
+        ];
+
+    let lastErr: unknown = null;
+    for (const constraints of attempts) {
+      try {
+        return await navigator.mediaDevices.getDisplayMedia(constraints);
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof Error && (err.name === 'AbortError' || err.name === 'NotAllowedError')) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Unable to capture screen');
+  }
+
+  private async applyCastVideoStream(
+    castStream: MediaStream,
+    onBrowserStop: (restoredStream: MediaStream) => void,
+    extraCleanup?: () => void
+  ): Promise<MediaStream | null> {
+    const castVideoTrack = castStream.getVideoTracks()[0];
+    if (!castVideoTrack) return null;
+
+    if (this.activeCastCleanup) {
+      this.activeCastCleanup();
+      this.activeCastCleanup = null;
+    }
 
     const wasCamEnabled =
       !this.camMuted &&
       (this.localStream?.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled) ?? false);
 
-    // Preserve live microphone audio tracks
-    const audioTracks = this.localStream?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+    const micTracks =
+      this.preservedMicTracks.filter((t) => t.readyState === 'live').length > 0
+        ? this.preservedMicTracks.filter((t) => t.readyState === 'live')
+        : this.localStream?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+    this.preservedMicTracks = micTracks;
+
     const oldVideoTracks = this.localStream?.getVideoTracks() || [];
     oldVideoTracks.forEach((t) => {
-      if (t.id !== screenTrack.id) t.stop();
+      if (t.id !== castVideoTrack.id) t.stop();
     });
 
-    const merged = new MediaStream([...audioTracks, screenTrack]);
+    const castAudioTracks = castStream.getAudioTracks().filter((t) => t.readyState === 'live');
+    let outgoingAudioTracks = micTracks;
+    let mixerCtx: AudioContext | null = null;
+    let mixedAudioTrack: MediaStreamTrack | null = null;
+
+    if (castAudioTracks.length > 0) {
+      try {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (Ctx) {
+          mixerCtx = new Ctx();
+          const dest = mixerCtx.createMediaStreamDestination();
+          if (micTracks.length > 0) {
+            mixerCtx.createMediaStreamSource(new MediaStream(micTracks)).connect(dest);
+          }
+          mixerCtx.createMediaStreamSource(new MediaStream(castAudioTracks)).connect(dest);
+          mixedAudioTrack = dest.stream.getAudioTracks()[0] || null;
+          if (mixedAudioTrack) {
+            outgoingAudioTracks = [mixedAudioTrack];
+            await this.replaceTrackAcrossPeers('audio', mixedAudioTrack);
+          }
+        }
+      } catch {
+        outgoingAudioTracks = micTracks;
+      }
+    }
+
+    const merged = new MediaStream([...outgoingAudioTracks, castVideoTrack]);
     this.localStream = merged;
     this.screenSharing = true;
     this.camMuted = false;
-    await this.replaceTrackAcrossPeers('video', screenTrack);
+    await this.replaceTrackAcrossPeers('video', castVideoTrack);
     this.broadcastMediaState();
 
-    screenTrack.addEventListener('ended', () => {
+    this.activeCastCleanup = () => {
+      castAudioTracks.forEach((t) => t.stop());
+      if (mixedAudioTrack) mixedAudioTrack.stop();
+      if (mixerCtx) void mixerCtx.close().catch(() => {});
+      extraCleanup?.();
+    };
+
+    castVideoTrack.addEventListener('ended', () => {
       void this.stopScreenShare(wasCamEnabled).then((restored) => {
         onBrowserStop(restored);
       });
@@ -1156,8 +1740,124 @@ export class ResilientCallTransport {
     return merged;
   }
 
+  async startScreenShare(
+    onBrowserStop: (restoredStream: MediaStream) => void,
+    opts?: { includeSystemAudio?: boolean }
+  ): Promise<MediaStream | null> {
+    const displayStream = await this.acquireFullDeviceDisplayStream(opts?.includeSystemAudio ?? true);
+    return this.applyCastVideoStream(displayStream, onBrowserStop);
+  }
+
+  async startCanvasCast(
+    canvas: HTMLCanvasElement,
+    onBrowserStop: (restoredStream: MediaStream) => void
+  ): Promise<MediaStream | null> {
+    const captureFn = (
+      canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }
+    ).captureStream;
+    if (typeof captureFn !== 'function') {
+      throw new Error('Live canvas casting is unavailable in this browser.');
+    }
+    const stream = captureFn.call(canvas, 30);
+    return this.applyCastVideoStream(stream, onBrowserStop);
+  }
+
+  async startMediaFileCast(
+    file: File,
+    onBrowserStop: (restoredStream: MediaStream) => void
+  ): Promise<MediaStream | null> {
+    const objectUrl = URL.createObjectURL(file);
+
+    if (file.type.startsWith('image/')) {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Unable to load image for casting'));
+        el.src = objectUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280;
+      canvas.height = 720;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#090d16';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+      }
+      const timer = window.setInterval(() => {
+        if (ctx) {
+          ctx.fillStyle = '#090d16';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
+          const w = img.width * scale;
+          const h = img.height * scale;
+          ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        }
+      }, 250);
+      const stream = canvas.captureStream(15);
+      return this.applyCastVideoStream(stream, onBrowserStop, () => {
+        window.clearInterval(timer);
+        URL.revokeObjectURL(objectUrl);
+      });
+    }
+
+    if (file.type.startsWith('video/')) {
+      const video = document.createElement('video');
+      video.src = objectUrl;
+      video.loop = true;
+      video.playsInline = true;
+      video.muted = true;
+      await video.play();
+      const cap =
+        (
+          video as HTMLVideoElement & {
+            captureStream?: () => MediaStream;
+            mozCaptureStream?: () => MediaStream;
+          }
+        ).captureStream?.() ||
+        (
+          video as HTMLVideoElement & {
+            mozCaptureStream?: () => MediaStream;
+          }
+        ).mozCaptureStream?.();
+
+      if (!cap) {
+        video.pause();
+        URL.revokeObjectURL(objectUrl);
+        throw new Error('Video file capture is not supported by this browser.');
+      }
+
+      return this.applyCastVideoStream(cap, onBrowserStop, () => {
+        video.pause();
+        video.src = '';
+        URL.revokeObjectURL(objectUrl);
+      });
+    }
+
+    URL.revokeObjectURL(objectUrl);
+    throw new Error('Please choose a video or image file to cast.');
+  }
+
   async stopScreenShare(restoreCamera: boolean): Promise<MediaStream> {
-    const audioTracks = this.localStream?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+    if (this.activeCastCleanup) {
+      this.activeCastCleanup();
+      this.activeCastCleanup = null;
+    }
+
+    const restoredMicTracks =
+      this.preservedMicTracks.filter((t) => t.readyState === 'live').length > 0
+        ? this.preservedMicTracks.filter((t) => t.readyState === 'live')
+        : this.localStream?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
+    this.preservedMicTracks = [];
+
+    if (restoredMicTracks[0]) {
+      restoredMicTracks[0].enabled = !this.micMuted;
+      await this.replaceTrackAcrossPeers('audio', restoredMicTracks[0]);
+    }
+
     const oldVideoTracks = this.localStream?.getVideoTracks() || [];
     oldVideoTracks.forEach((t) => t.stop());
 
@@ -1176,7 +1876,7 @@ export class ResilientCallTransport {
       const camTrack = camStream?.getVideoTracks()[0] || null;
       if (camTrack) {
         this.camMuted = false;
-        const merged = new MediaStream([...audioTracks, camTrack]);
+        const merged = new MediaStream([...restoredMicTracks, camTrack]);
         this.localStream = merged;
         await this.replaceTrackAcrossPeers('video', camTrack);
         this.broadcastMediaState();
@@ -1185,7 +1885,7 @@ export class ResilientCallTransport {
     }
 
     this.camMuted = true;
-    const audioOnly = new MediaStream(audioTracks);
+    const audioOnly = new MediaStream(restoredMicTracks);
     this.localStream = audioOnly;
     await this.replaceTrackAcrossPeers('video', null);
     this.broadcastMediaState();
@@ -1281,6 +1981,29 @@ export class ResilientCallTransport {
       prevBytesSent = totalBytesSent;
       prevSampleAt = now;
 
+      if (this.vdo && this.vdo.state.connected) {
+        for (const [uuid, peerUid] of this.vdoUuidToUid.entries()) {
+          if (this.vdoPeers.get(peerUid)?.connected) {
+            connectedCount = Math.max(connectedCount, 1);
+            try {
+              const q = await this.vdo.getPeerQuality(uuid);
+              if (q) {
+                if (typeof q.rttMs === 'number') {
+                  bestRtt = bestRtt === null ? q.rttMs : Math.min(bestRtt, q.rttMs);
+                }
+                if (q.relayed) {
+                  anyRelayed = true;
+                  const vp = this.vdoPeers.get(peerUid);
+                  if (vp) vp.relayed = true;
+                }
+              }
+            } catch {
+              // ignore VDO quality poll error
+            }
+          }
+        }
+      }
+
       if (connectedCount > 0) {
         this.emitStats({
           state: anyRelayed ? 'relay-active' : 'connected',
@@ -1312,6 +2035,18 @@ export class ResilientCallTransport {
       }
     }
     this.destroyed = true;
+    if (this.vdo) {
+      const vdoRef = this.vdo;
+      this.vdo = null;
+      this.vdoPublishing = false;
+      this.vdoPublishedAudioTrack = null;
+      this.vdoPublishedVideoTrack = null;
+      this.vdoViewedStreams.clear();
+      this.vdoStreamIdToUid.clear();
+      this.vdoUuidToUid.clear();
+      this.vdoPeers.clear();
+      await vdoRef.disconnect().catch(() => {});
+    }
     if (this.wsUnsub) {
       this.wsUnsub();
       this.wsUnsub = null;
@@ -1335,10 +2070,89 @@ export class ResilientCallTransport {
         // ignore
       }
     }
+    if (this.activeCastCleanup) {
+      this.activeCastCleanup();
+      this.activeCastCleanup = null;
+    }
+    this.preservedMicTracks.forEach((t) => t.stop());
+    this.preservedMicTracks = [];
     this.peers.clear();
+    this.effectiveStreams.clear();
+    this.effectiveVersions.clear();
     if (this.localStream) {
       this.localStream.getTracks().forEach((t) => t.stop());
     }
     this.localStream = null;
   }
+}
+
+export function isScreenShareApiAvailable(): boolean {
+  return typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
+}
+
+export async function castToExternalDisplay(
+  videoEl?: HTMLVideoElement | null
+): Promise<{ started: boolean; method: 'remote-playback' | 'airplay' | 'presentation' | 'unavailable'; message: string }> {
+  if (videoEl) {
+    const remote = (
+      videoEl as HTMLVideoElement & {
+        remote?: { state?: string; prompt: () => Promise<void> };
+        webkitShowPlaybackTargetPicker?: () => void;
+      }
+    ).remote;
+
+    if (remote && typeof remote.prompt === 'function') {
+      try {
+        await remote.prompt();
+        return {
+          started: true,
+          method: 'remote-playback',
+          message: 'Select a wireless display or Chromecast target.',
+        };
+      } catch (err) {
+        if (err instanceof Error && err.name === 'NotAllowedError') {
+          return { started: false, method: 'remote-playback', message: 'External display selection cancelled.' };
+        }
+      }
+    }
+
+    const airplayFn = (
+      videoEl as HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void }
+    ).webkitShowPlaybackTargetPicker;
+    if (typeof airplayFn === 'function') {
+      airplayFn.call(videoEl);
+      return {
+        started: true,
+        method: 'airplay',
+        message: 'Opened AirPlay device picker.',
+      };
+    }
+  }
+
+  const PresentationCtor = (
+    window as unknown as {
+      PresentationRequest?: new (urls: string[]) => { start: () => Promise<unknown> };
+    }
+  ).PresentationRequest;
+  if (typeof PresentationCtor === 'function') {
+    try {
+      const req = new PresentationCtor([window.location.href]);
+      await req.start();
+      return {
+        started: true,
+        method: 'presentation',
+        message: 'Casting session started on external display.',
+      };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { started: false, method: 'presentation', message: 'Cast picker closed.' };
+      }
+    }
+  }
+
+  return {
+    started: false,
+    method: 'unavailable',
+    message: 'No wireless TV/Chromecast receiver was detected by this browser.',
+  };
 }

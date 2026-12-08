@@ -6,6 +6,7 @@ import {
   Delete,
   Grid3X3,
   Heart,
+  Loader2,
   Phone,
   PhoneCall,
   Search,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { CallSessionDoc, UserPublicProfile } from '../types/chat';
+import { lookupUserByUidOrHandle } from '../lib/realtimeClient';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -55,6 +57,8 @@ export const CallsView: React.FC<CallsViewProps> = ({
   const [pickerSearch, setPickerSearch] = useState('');
   const [keypadOpen, setKeypadOpen] = useState(false);
   const [dialInput, setDialInput] = useState('');
+  const [remoteDialMatch, setRemoteDialMatch] = useState<UserPublicProfile | null>(null);
+  const [dialLookingUp, setDialLookingUp] = useState(false);
 
   const recentCalls = useMemo(() => {
     const byId = new Map<string, CallSessionDoc>();
@@ -109,15 +113,42 @@ export const CallsView: React.FC<CallsViewProps> = ({
   const matchedDialContact = useMemo(() => {
     const q = dialInput.trim().replace(/^@/, '').toLowerCase();
     if (!q) return null;
-    return (
+    const local =
       contacts.find(
         (c) =>
           c.handle.replace(/^@/, '').toLowerCase() === q ||
           c.uid.toLowerCase() === q ||
           c.displayName.toLowerCase().includes(q)
-      ) || null
-    );
-  }, [contacts, dialInput]);
+      ) || null;
+    if (local) return local;
+    if (
+      remoteDialMatch &&
+      remoteDialMatch.uid !== currentUser.uid &&
+      (remoteDialMatch.handle.replace(/^@/, '').toLowerCase() === q ||
+        remoteDialMatch.uid.toLowerCase() === q)
+    ) {
+      return remoteDialMatch;
+    }
+    return null;
+  }, [contacts, dialInput, remoteDialMatch, currentUser.uid]);
+
+  const handleDialLookup = async () => {
+    const q = dialInput.trim();
+    if (!q) return;
+    setDialLookingUp(true);
+    try {
+      const found = await lookupUserByUidOrHandle(q);
+      if (found && found.uid !== currentUser.uid) {
+        setRemoteDialMatch(found);
+      } else {
+        toast.info('No account found with that @handle or UID');
+      }
+    } catch {
+      toast.error('Lookup failed');
+    } finally {
+      setDialLookingUp(false);
+    }
+  };
 
   const handleScheduleLink = async () => {
     const origin =
@@ -295,17 +326,46 @@ export const CallsView: React.FC<CallsViewProps> = ({
           <div className="flex items-center gap-2">
             <Input
               value={dialInput}
-              onChange={(e) => setDialInput(e.target.value)}
+              onChange={(e) => {
+                setDialInput(e.target.value);
+                setRemoteDialMatch(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleDialLookup();
+                }
+              }}
               placeholder="Enter @handle, name, or UID"
               className="h-11 rounded-full bg-secondary/70 border-0 px-4 text-center font-medium"
             />
+            {dialInput && !matchedDialContact && (
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                disabled={dialLookingUp}
+                className="h-10 w-10 rounded-full shrink-0"
+                onClick={() => void handleDialLookup()}
+                title="Find by exact @handle or UID"
+              >
+                {dialLookingUp ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Search className="w-4 h-4" />
+                )}
+              </Button>
+            )}
             {dialInput && (
               <Button
                 type="button"
                 size="icon"
                 variant="ghost"
                 className="h-10 w-10 rounded-full shrink-0"
-                onClick={() => setDialInput((v) => v.slice(0, -1))}
+                onClick={() => {
+                  setDialInput((v) => v.slice(0, -1));
+                  setRemoteDialMatch(null);
+                }}
               >
                 <Delete className="w-4 h-4" />
               </Button>

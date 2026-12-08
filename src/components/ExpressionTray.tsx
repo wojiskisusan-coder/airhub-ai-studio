@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import emojiGroupsRaw from 'unicode-emoji-json/data-by-group.json';
 import { GIF_CATEGORIES, GifItem, searchGifs } from '../lib/gifLibrary';
+import { emojiToApplePngUrl } from '../lib/iosEmoji';
 
 interface EmojiEntryRaw {
   emoji: string;
@@ -74,14 +75,6 @@ function applySkinTone(emoji: string, supported: boolean, tone: string): string 
   return `${emoji}${tone}`;
 }
 
-function emojiToApplePngUrl(emoji: string, stripFe0f = false): string {
-  const codes = Array.from(emoji)
-    .map((ch) => ch.codePointAt(0)?.toString(16).toLowerCase())
-    .filter((hex): hex is string => Boolean(hex))
-    .filter((hex) => (!stripFe0f ? true : hex !== 'fe0f'));
-  return `https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64/${codes.join('-')}.png`;
-}
-
 const IosEmojiGlyph: React.FC<{ emoji: string; label: string }> = ({ emoji, label }) => {
   const [stage, setStage] = useState<0 | 1 | 2>(0);
   if (stage === 2) {
@@ -97,6 +90,7 @@ const IosEmojiGlyph: React.FC<{ emoji: string; label: string }> = ({ emoji, labe
       alt={emoji}
       loading="lazy"
       draggable={false}
+      referrerPolicy="no-referrer"
       onError={() => setStage((s) => (s === 0 ? 1 : 2))}
       className="w-7 h-7 object-contain select-none pointer-events-none"
     />

@@ -3,13 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#1dab61" />
+    <meta name="theme-color" content="#1A73E8" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="AirHub" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>AirHub — Encrypted Messaging &amp; Resilient Calling</title>
     <meta name="description" content="End-to-end encrypted messaging with real-time synchronized attachment progress, custom profiles, and resilient audio and video calling." />
     <meta property="og:title" content="AirHub — Encrypted Messaging &amp; Resilient Calling" />
@@ -24,7 +27,7 @@
           var isDark = mode === 'dark' || (!mode && prefersDark);
           document.documentElement.classList.toggle('dark', isDark);
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', isDark ? '#0b141a' : '#ffffff');
+          if (meta) meta.setAttribute('content', isDark ? '#0b141a' : '#1A73E8');
         } catch (e) {}
       })();
     </script>
@@ -33,8 +36,15 @@
     <link rel="preconnect" href="https://apis.google.com" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://fonts.maateen.me" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <link
+      href="https://fonts.maateen.me/solaiman-lipi/font.css"
       rel="stylesheet"
       media="print"
       onload="this.media='all'"
@@ -44,6 +54,7 @@
         href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
         rel="stylesheet"
       />
+      <link href="https://fonts.maateen.me/solaiman-lipi/font.css" rel="stylesheet" />
     </noscript>
   </head>
   <body class="bg-background text-foreground antialiased">

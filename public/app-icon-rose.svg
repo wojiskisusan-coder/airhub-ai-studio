@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="32" y1="24" x2="480" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB7185" />
+      <stop offset="55%" stop-color="#E11D48" />
+      <stop offset="100%" stop-color="#881337" />
+    </linearGradient>
+    <linearGradient id="gloss" x1="256" y1="0" x2="256" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <path d="M116 0h280c64 0 116 52 116 116v84C424 238 342 254 256 254S88 238 0 200v-84C0 52 52 0 116 0z" fill="url(#gloss)" />
+  <path d="M188 110h178c28 0 50 22 50 50v108c0 28-22 50-50 50h-20l30 42-68-42H188c-28 0-50-22-50-50V160c0-28 22-50 50-50z" fill="#FFFFFF" fill-opacity="0.32" />
+  <path d="M142 152h186c28 0 50 22 50 50v112c0 28-22 50-50 50H174l-64 46 16-54c-20-9-34-28-34-42V202c0-28 22-50 50-50z" fill="#FFFFFF" />
+  <rect x="148" y="216" width="174" height="22" rx="11" fill="#E11D48" />
+  <rect x="148" y="254" width="132" height="22" rx="11" fill="#F43F5E" fill-opacity="0.75" />
+  <rect x="148" y="292" width="88" height="22" rx="11" fill="#FB7185" fill-opacity="0.6" />
+</svg>

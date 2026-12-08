@@ -9,6 +9,11 @@ export type AccountType = 'personal' | 'hybrid' | 'enterprise';
 export type BadgeTier = 'none' | 'gold' | 'silver' | 'blue';
 
 export const SUPER_ADMIN_EMAIL = 'mahmudnil48@gmail.com';
+export const GUEST_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const PHONE_VERIFICATION_GRACE_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+
+export type AccountStatus = 'active' | 'suspended';
+export type ConversationRequestStatus = 'pending' | 'accepted' | 'declined';
 
 export interface BadgeTierMeta {
   id: BadgeTier;
@@ -89,6 +94,10 @@ export interface UserPublicProfile {
   verifiedBadge?: BadgeTier;
   badgePerks?: string[];
   badgeGrantedBy?: string;
+  isGuest?: boolean;
+  guestExpiresAtMs?: number;
+  phoneVerified?: boolean;
+  accountStatus?: AccountStatus;
   publicKeyJwk: PublicKeyJwk;
   publicKeyHistory?: PublicKeyJwk[];
   createdAt?: Timestamp | null;
@@ -98,6 +107,12 @@ export interface UserPublicProfile {
 export interface UserPrivateAccount {
   uid: string;
   email: string;
+  phoneNumber?: string;
+  phoneVerifiedAtMs?: number;
+  phoneDeadlineAtMs?: number;
+  accountStatus?: AccountStatus;
+  suspendedAtMs?: number;
+  suspensionEmailSentAtMs?: number;
   relayOnlyMode: boolean;
   autoReconnect: boolean;
   chatTheme?: ChatThemeId;
@@ -106,14 +121,39 @@ export interface UserPrivateAccount {
   updatedAt?: Timestamp | null;
 }
 
+export interface PhoneShareGrant {
+  id: string;
+  ownerId: string;
+  viewerUid: string;
+  phoneNumber: string;
+  grantedAtMs?: number;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ReplyQuote {
+  id: string;
+  senderName: string;
+  snippet: string;
+}
+
 export interface ConversationDoc {
   id: string;
   participantA: string;
   participantB: string;
   participants: [string, string];
   lastMessagePreview: string;
+  requestStatus?: ConversationRequestStatus;
+  requesterId?: string;
+  recipientId?: string;
+  messageCount?: number;
+  acceptedAtMs?: number;
   typingAUntil?: number;
   typingBUntil?: number;
+  recordingAUntil?: number;
+  recordingBUntil?: number;
+  pinnedMessageId?: string;
+  pinnedPreview?: string;
+  pinnedByUid?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -135,6 +175,9 @@ export interface EncryptedMessageDoc {
   attachmentIv?: string;
   attachmentStatus?: 'uploading' | 'complete' | 'error';
   attachmentUrl?: string;
+  reactions?: Record<string, string>;
+  editedAtMs?: number;
+  forwardedFrom?: string;
   createdAt?: Timestamp | null;
 }
 
@@ -158,6 +201,10 @@ export interface DecryptedMessage {
   senderId: string;
   recipientId: string;
   text: string;
+  replyTo?: ReplyQuote;
+  reactions?: Record<string, string>;
+  editedAtMs?: number;
+  forwardedFrom?: string;
   encrypted: boolean;
   decryptionError?: boolean;
   decryptionAesKey?: CryptoKey;
@@ -167,6 +214,20 @@ export interface DecryptedMessage {
 }
 
 export type GroupKind = 'group' | 'community';
+
+export interface GroupPermissions {
+  sendMessages: boolean;
+  sendMedia: boolean;
+  addMembers: boolean;
+  pinMessages: boolean;
+}
+
+export const DEFAULT_GROUP_PERMISSIONS: GroupPermissions = {
+  sendMessages: true,
+  sendMedia: true,
+  addMembers: false,
+  pinMessages: false,
+};
 
 export interface GroupDoc {
   id: string;
@@ -182,6 +243,13 @@ export interface GroupDoc {
   isPublic: boolean;
   lastMessagePreview: string;
   groupKey: string;
+  pinnedMessageId?: string;
+  pinnedPreview?: string;
+  pinnedByUid?: string;
+  permissions?: GroupPermissions;
+  slowModeSec?: number;
+  restrictedMemberIds?: string[];
+  bannedIds?: string[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -202,6 +270,9 @@ export interface GroupMessageDoc {
   attachmentIv?: string;
   attachmentStatus?: 'uploading' | 'complete' | 'error';
   attachmentUrl?: string;
+  reactions?: Record<string, string>;
+  editedAtMs?: number;
+  forwardedFrom?: string;
   createdAt?: Timestamp | null;
 }
 
@@ -213,11 +284,17 @@ export interface DecryptedGroupMessage {
   senderAvatarUrl?: string;
   senderBadge?: BadgeTier;
   text: string;
+  replyTo?: ReplyQuote;
+  reactions?: Record<string, string>;
+  editedAtMs?: number;
+  forwardedFrom?: string;
   encrypted: boolean;
   decryptionError?: boolean;
   createdAtMs: number;
   attachment?: AttachmentMeta;
 }
+
+export type CallEndReason = 'hangup' | 'declined' | 'missed' | 'expired' | 'cancelled';
 
 export interface CallSessionDoc {
   id: string;
@@ -233,7 +310,23 @@ export interface CallSessionDoc {
   calleeStreamToken: string;
   mode: 'audio' | 'video';
   status: 'ringing' | 'active' | 'ended';
+  endReason?: CallEndReason;
+  expiresAtMs?: number;
   relayOnly: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PushTokenDoc {
+  id: string;
+  uid: string;
+  tokenType: 'fcm' | 'webpush' | 'hybrid';
+  fcmToken?: string;
+  webPushEndpoint?: string;
+  webPushP256dh?: string;
+  webPushAuth?: string;
+  platform: string;
+  permissionState: NotificationPermission | 'unsupported';
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

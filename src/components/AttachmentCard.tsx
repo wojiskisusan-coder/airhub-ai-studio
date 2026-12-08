@@ -112,7 +112,10 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     collectionRoot,
   ]);
 
+  const [mediaLoaded, setMediaLoaded] = useState(false);
+
   useEffect(() => {
+    setMediaLoaded(false);
     setDecryptedUrl(null);
     setDecryptError(null);
     return runDecrypt();
@@ -129,11 +132,65 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   if (attachment.status === 'uploading') {
     const pct = Math.max(1, Math.min(99, attachment.progress));
     const roleLabel = isOwnMessage
-      ? 'Sending encrypted file'
+      ? 'Sending encrypted'
       : `Receiving from ${senderName.split(' ')[0]}`;
 
+    if (isImage || isVideo) {
+      return (
+        <div
+          className="w-[238px] sm:w-[270px] rounded-xl overflow-hidden border border-black/10 dark:border-white/10 bg-black/15 dark:bg-black/35"
+          aria-live="polite"
+        >
+          <div className="h-36 px-3.5 py-3 flex flex-col justify-between">
+            <div className="flex items-start justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/45 backdrop-blur-sm px-2.5 py-1 text-[11px] font-semibold text-white">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>{pct}%</span>
+              </span>
+              {isOwnMessage && onCancelUpload && (
+                <button
+                  type="button"
+                  onClick={() => onCancelUpload(attachment.id)}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/65 cursor-pointer"
+                  title="Cancel upload"
+                  aria-label="Cancel upload"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-1.5 bg-black/45 backdrop-blur-sm rounded-xl p-2 text-white">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="truncate font-medium">{attachment.fileName}</span>
+                <span className="font-mono tabular-nums shrink-0 opacity-90">{pct}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
+                <div
+                  className="h-full rounded-full bg-white transition-[width] duration-150 ease-out"
+                  style={{ width: `${pct}%` }}
+                  role="progressbar"
+                  aria-valuenow={pct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px] tabular-nums opacity-85">
+                <span>
+                  {formatBytes(attachment.bytesTransferred)} / {formatBytes(attachment.totalBytes)}
+                </span>
+                <span>
+                  {attachment.speedBps ? `${formatBytes(attachment.speedBps)}/s` : roleLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className="w-full min-w-[230px] max-w-[300px] py-0.5" aria-live="polite">
+      <div className="w-full min-w-[230px] max-w-[300px] rounded-xl bg-black/5 dark:bg-white/5 p-2.5" aria-live="polite">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <Loader2 className="h-4 w-4 animate-spin shrink-0 opacity-85" />
@@ -197,6 +254,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   }
 
   const waitingForKey = !aesKey || !attachment.attachmentIv;
+  const loadPct = waitingForKey ? 25 : decrypting ? 68 : decryptedUrl && !mediaLoaded ? 92 : 100;
 
   if (decryptError) {
     return (
@@ -218,70 +276,114 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   }
 
   if (isImage) {
-    return decryptedUrl ? (
+    return (
       <div className="relative group">
-        <button
-          type="button"
-          onClick={() => onPreviewImage?.(decryptedUrl, attachment.fileName)}
-          className="block cursor-zoom-in"
-        >
-          <img
-            src={decryptedUrl}
-            alt={attachment.fileName}
-            referrerPolicy="no-referrer"
-            className="rounded-lg max-w-full max-h-72 object-cover"
-          />
-        </button>
-        <Button
-          type="button"
-          size="icon"
-          variant="secondary"
-          className="absolute top-1.5 right-1.5 w-7 h-7 opacity-85"
-          onClick={downloadFile}
-          title="Download"
-        >
-          <Download className="w-3.5 h-3.5" />
-        </Button>
-      </div>
-    ) : (
-      <div className="text-xs opacity-75 flex items-center gap-1.5 py-0.5">
-        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        <span>
-          {waitingForKey ? 'Finalizing encrypted image…' : decrypting ? 'Decrypting image…' : 'Loading image…'}
-        </span>
+        {(!decryptedUrl || !mediaLoaded) && (
+          <div className="w-[236px] sm:w-[268px] h-44 rounded-xl bg-black/15 dark:bg-white/10 p-3 flex flex-col justify-between">
+            <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-black/45 px-2.5 py-1 text-[10.5px] font-semibold text-white">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span className="font-mono tabular-nums">{loadPct}%</span>
+            </span>
+            <div className="space-y-1.5 bg-black/45 rounded-lg p-2 text-white">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="truncate">
+                  {waitingForKey
+                    ? 'Unlocking encryption key…'
+                    : decrypting
+                    ? 'Decrypting photo…'
+                    : 'Rendering image…'}
+                </span>
+                <span className="font-mono tabular-nums">{formatBytes(attachment.totalBytes)}</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-white transition-[width] duration-300"
+                  style={{ width: `${loadPct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+        {decryptedUrl && (
+          <>
+            <button
+              type="button"
+              onClick={() => onPreviewImage?.(decryptedUrl, attachment.fileName)}
+              className={`block cursor-zoom-in ${mediaLoaded ? '' : 'sr-only'}`}
+            >
+              <img
+                src={decryptedUrl}
+                alt={attachment.fileName}
+                referrerPolicy="no-referrer"
+                onLoad={() => setMediaLoaded(true)}
+                className="rounded-lg max-w-full max-h-72 object-cover"
+              />
+            </button>
+            {mediaLoaded && (
+              <Button
+                type="button"
+                size="icon"
+                variant="secondary"
+                className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/65 hover:bg-black/80 text-white border border-white/15 backdrop-blur-sm shadow-sm opacity-85 group-hover:opacity-100"
+                onClick={downloadFile}
+                title="Download"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </Button>
+            )}
+          </>
+        )}
       </div>
     );
   }
 
   if (isVideo) {
-    return decryptedUrl ? (
+    return (
       <div className="relative group">
-        <video src={decryptedUrl} controls className="rounded-lg max-w-full max-h-72" />
-        <Button
-          type="button"
-          size="icon"
-          variant="secondary"
-          className="absolute top-1.5 right-1.5 w-7 h-7 opacity-85"
-          onClick={downloadFile}
-          title="Download"
-        >
-          <Download className="w-3.5 h-3.5" />
-        </Button>
-      </div>
-    ) : (
-      <div className="text-xs opacity-75 flex items-center gap-1.5 py-0.5">
-        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        <span>
-          {waitingForKey ? 'Finalizing encrypted video…' : 'Decrypting video…'}
-        </span>
+        {!decryptedUrl ? (
+          <div className="w-[236px] sm:w-[268px] h-40 rounded-xl bg-black/15 dark:bg-white/10 p-3 flex flex-col justify-between">
+            <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-black/45 px-2.5 py-1 text-[10.5px] font-semibold text-white">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span className="font-mono tabular-nums">{loadPct}%</span>
+            </span>
+            <div className="space-y-1.5 bg-black/45 rounded-lg p-2 text-white">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="truncate">
+                  {waitingForKey ? 'Unlocking encryption key…' : 'Decrypting video…'}
+                </span>
+                <span className="font-mono tabular-nums">{formatBytes(attachment.totalBytes)}</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-white/25 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-white transition-[width] duration-300"
+                  style={{ width: `${loadPct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <video src={decryptedUrl} controls className="rounded-lg max-w-full max-h-72" />
+            <Button
+              type="button"
+              size="icon"
+              variant="secondary"
+              className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/65 hover:bg-black/80 text-white border border-white/15 backdrop-blur-sm shadow-sm opacity-85 group-hover:opacity-100"
+              onClick={downloadFile}
+              title="Download"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </Button>
+          </>
+        )}
       </div>
     );
   }
 
   if (isAudio) {
-    const waveHeights = [35, 65, 90, 50, 80, 100, 60, 40, 85, 70, 45, 75, 55, 40];
+    const waveHeights = [35, 65, 92, 52, 82, 100, 62, 42, 86, 72, 46, 78, 56, 42];
     return (
-      <div className="flex items-center gap-2.5 min-w-[200px] max-w-[260px] py-0.5">
+      <div className="flex items-center gap-2.5 min-w-[205px] max-w-[265px] py-0.5">
         <Button
           type="button"
           size="icon"
@@ -306,22 +408,26 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
           )}
         </Button>
         <div className="flex-1 min-w-0 space-y-1">
-          <div className="flex items-center gap-[3px] h-4" aria-hidden="true">
+          <div className="flex items-center gap-[3px] h-5" aria-hidden="true">
             {waveHeights.map((h, i) => (
               <span
                 key={i}
                 className={`flex-1 rounded-full transition-all duration-200 ${
-                  playing ? 'bg-current opacity-95 animate-pulse' : 'bg-current opacity-45'
+                  playing ? 'bg-current voice-wave-bar' : 'bg-current opacity-45'
                 }`}
                 style={{
                   height: `${h}%`,
-                  animationDelay: playing ? `${i * 75}ms` : undefined,
+                  animationDelay: playing ? `${i * 65}ms` : undefined,
                 }}
               />
             ))}
           </div>
           <div className="text-[11px] font-medium opacity-80 truncate">
-            {attachment.fileName.startsWith('voice-') ? 'Voice message' : attachment.fileName}
+            {attachment.fileName.startsWith('voice-')
+              ? playing
+                ? 'Playing voice note…'
+                : 'Voice message'
+              : attachment.fileName}
           </div>
         </div>
         {decryptedUrl && (

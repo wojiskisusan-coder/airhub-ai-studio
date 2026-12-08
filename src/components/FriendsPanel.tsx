@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
 import {
   Ban,
   Briefcase,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { UserPublicProfile } from '../types/chat';
-import { db } from '../lib/firebase';
+import { lookupUserByUidOrHandle } from '../lib/realtimeClient';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -64,15 +63,12 @@ export const FriendsPanel: React.FC<FriendsPanelProps> = ({
           c.handle.replace(/^@+/, '').toLowerCase() === normalizedQuery
       );
 
-      if (!found && /^[a-zA-Z0-9_-]+$/.test(raw)) {
-        const snap = await getDoc(doc(db, 'users', raw));
-        if (snap.exists()) {
-          found = snap.data() as UserPublicProfile;
-        }
+      if (!found) {
+        found = (await lookupUserByUidOrHandle(raw)) || undefined;
       }
 
       if (!found) {
-        toast.error('No user found with that AirHub ID or handle');
+        toast.error('No user found with that AirHub ID or @handle');
         return;
       }
 
@@ -81,10 +77,10 @@ export const FriendsPanel: React.FC<FriendsPanelProps> = ({
       }
 
       setTargetId('');
-      toast.success(`Opened encrypted chat with ${found.displayName}`);
+      toast.success(`Opened chat with ${found.displayName}`);
       onStartChat(found);
     } catch {
-      toast.error('Unable to look up that user ID');
+      toast.error('Unable to look up that user ID or @handle');
     } finally {
       setBusy(false);
     }
@@ -117,7 +113,7 @@ export const FriendsPanel: React.FC<FriendsPanelProps> = ({
               type="button"
               variant="outline"
               onClick={onOpenGlobalSearch}
-              className="min-h-[44px] rounded-xl liquid-glass-card justify-start px-3 text-xs font-semibold shimmer-sweep"
+              className="min-h-[44px] rounded-xl bg-card border-border hover:bg-secondary/50 justify-start px-3 text-xs font-semibold"
             >
               <Globe className="w-4 h-4 text-primary mr-1.5 shrink-0" />
               <span className="truncate">Global Search</span>
@@ -128,7 +124,7 @@ export const FriendsPanel: React.FC<FriendsPanelProps> = ({
               type="button"
               variant="outline"
               onClick={onCreateGroup}
-              className="min-h-[44px] rounded-xl liquid-glass-card justify-start px-3 text-xs font-semibold shimmer-sweep"
+              className="min-h-[44px] rounded-xl bg-card border-border hover:bg-secondary/50 justify-start px-3 text-xs font-semibold"
             >
               <Users className="w-4 h-4 text-primary mr-1.5 shrink-0" />
               <span className="truncate">New Group</span>
@@ -137,7 +133,7 @@ export const FriendsPanel: React.FC<FriendsPanelProps> = ({
         </div>
       )}
 
-      <section className="rounded-2xl p-4 animated-gradient text-primary-foreground glow-ring shimmer-sweep">
+      <section className="rounded-2xl p-4 bg-primary text-primary-foreground shadow-sm">
         <div className="text-xs uppercase tracking-wider opacity-90 mb-2 font-semibold">
           Add by AirHub ID or @handle
         </div>
@@ -178,11 +174,11 @@ export const FriendsPanel: React.FC<FriendsPanelProps> = ({
         </div>
       </section>
 
-      <Section title="Directory Contacts" count={activeContacts.length}>
+      <Section title="Your Contacts" count={activeContacts.length}>
         {activeContacts.length === 0 ? (
           <div className="text-sm text-muted-foreground flex items-center gap-2 px-2">
             <UserPlus className="w-4 h-4 shrink-0" />
-            <span>No contacts yet — search globally or share your AirHub ID.</span>
+            <span>No connected contacts yet — add someone using their UID or @handle above.</span>
           </div>
         ) : (
           activeContacts.map((person) => {
@@ -273,7 +269,7 @@ function Row({
 }) {
   const proSubtitle = [profile.role, profile.company].filter(Boolean).join(' @ ');
   return (
-    <div className="flex items-center gap-3 p-2.5 rounded-2xl liquid-glass-card transition-colors">
+    <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-card border border-border/80 hover:bg-secondary/40 transition-colors">
       <div className="relative shrink-0">
         <Avatar className="w-10 h-10 ring-2 ring-primary/20">
           {profile.avatarUrl && <AvatarImage src={profile.avatarUrl} alt={profile.displayName} />}

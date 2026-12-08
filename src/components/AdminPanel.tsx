@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   Check,
   Loader2,
@@ -15,7 +16,7 @@ import {
   SUPER_ADMIN_EMAIL,
   UserPublicProfile,
 } from '../types/chat';
-import { formatAppError } from '../lib/firebase';
+import { db, formatAppError } from '../lib/firebase';
 import { grantUserVerifiedBadge, isSuperAdminEmail } from '../lib/realtimeClient';
 import { VerifiedBadge, VerifiedSealSvg } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
@@ -56,26 +57,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [selectedTier, setSelectedTier] = useState<BadgeTier>('gold');
   const [selectedPerks, setSelectedPerks] = useState<string[]>([]);
   const [savingUid, setSavingUid] = useState<string | null>(null);
+  const [directoryUsers, setDirectoryUsers] = useState<UserPublicProfile[]>([]);
 
   const isAuthorizedAdmin = isSuperAdminEmail(currentEmail);
+
+  useEffect(() => {
+    if (!open || !isAuthorizedAdmin) {
+      setDirectoryUsers([]);
+      return;
+    }
+    const q = query(collection(db, 'users'), limit(250));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setDirectoryUsers(snap.docs.map((d) => d.data() as UserPublicProfile));
+      },
+      () => {
+        // fallback to allUsers prop if permission fails
+      }
+    );
+    return () => unsub();
+  }, [open, isAuthorizedAdmin]);
+
+  const effectiveUsers = useMemo(() => {
+    const byUid = new Map<string, UserPublicProfile>();
+    for (const u of allUsers) byUid.set(u.uid, u);
+    for (const u of directoryUsers) byUid.set(u.uid, u);
+    return Array.from(byUid.values());
+  }, [allUsers, directoryUsers]);
 
   const stats = useMemo(() => {
     let gold = 0;
     let silver = 0;
     let blue = 0;
     let hybrid = 0;
-    for (const u of allUsers) {
+    for (const u of effectiveUsers) {
       if (u.verifiedBadge === 'gold') gold += 1;
       else if (u.verifiedBadge === 'silver') silver += 1;
       else if (u.verifiedBadge === 'blue') blue += 1;
       if (u.accountType === 'hybrid' || u.accountType === 'enterprise') hybrid += 1;
     }
-    return { total: allUsers.length, gold, silver, blue, hybrid };
-  }, [allUsers]);
+    return { total: effectiveUsers.length, gold, silver, blue, hybrid };
+  }, [effectiveUsers]);
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allUsers
+    return effectiveUsers
       .filter((u) => {
         if (tierFilter !== 'all') {
           const userTier = u.verifiedBadge || 'none';
@@ -95,7 +122,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           t === 'gold' ? 3 : t === 'silver' ? 2 : t === 'blue' ? 1 : 0;
         return rank(b.verifiedBadge) - rank(a.verifiedBadge) || a.displayName.localeCompare(b.displayName);
       });
-  }, [allUsers, search, tierFilter]);
+  }, [effectiveUsers, search, tierFilter]);
 
   if (!isAuthorizedAdmin) {
     return null;
@@ -159,7 +186,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[88vh] flex flex-col liquid-glass border-amber-500/30 p-0 overflow-hidden">
+      <DialogContent className="max-w-2xl max-h-[88vh] flex flex-col bg-card border-amber-500/30 p-0 overflow-hidden">
         <DialogHeader className="px-5 py-4 border-b border-border/60 shrink-0">
           <DialogTitle className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2.5">
@@ -238,7 +265,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {/* Custom Perks Drawer for Selected Account */}
           {editingUser && (
-            <div className="rounded-2xl liquid-glass-card border-primary/40 p-4 space-y-3">
+            <div className="rounded-2xl bg-secondary/50 border border-primary/40 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <Avatar className="w-9 h-9">
@@ -318,7 +345,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </Button>
                 <Button
                   size="sm"
-                  className="gradient-brand text-primary-foreground"
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground"
                   disabled={savingUid === editingUser.uid}
                   onClick={() => void handleSaveCustomGrant()}
                 >
@@ -337,7 +364,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               return (
                 <div
                   key={user.uid}
-                  className="rounded-2xl liquid-glass-card p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="rounded-2xl bg-secondary/40 border border-border/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <Avatar className="w-11 h-11 ring-1 ring-border shrink-0">

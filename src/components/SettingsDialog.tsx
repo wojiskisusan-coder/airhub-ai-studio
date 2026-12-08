@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BatteryCharging,
   Bell,
   BellRing,
   Briefcase,
@@ -14,6 +15,7 @@ import {
   Moon,
   Music,
   Palette,
+  Phone,
   PhoneMissed,
   Plus,
   RefreshCw,
@@ -33,15 +35,29 @@ import {
   AccountType,
   AvailabilityStatus,
   BADGE_TIER_CONFIG,
+  PHONE_VERIFICATION_GRACE_MS,
   UserPrivateAccount,
   UserPublicProfile,
 } from '../types/chat';
-import { BLUEPRINT_LIMITS, normalizeHandle } from '../lib/firebase';
+import { auth, BLUEPRINT_LIMITS, normalizeHandle } from '../lib/firebase';
 import {
   AIRHUB_THEMES,
   AirHubThemeId,
+  applyBanglaFontMode,
+  BanglaFontMode,
+  CALL_BACKGROUNDS,
+  CallBackgroundId,
+  loadBanglaFontMode,
+  loadCallBackgroundId,
+  saveCallBackgroundId,
   toFirestoreThemeId,
 } from '../lib/chatThemes';
+import {
+  APP_ICON_PRESETS,
+  AppIconId,
+  applyAppIconAndManifest,
+  getSavedAppIconId,
+} from '../lib/appIconManager';
 import {
   exportRecoveryKeyString,
   generateAndStoreIdentityKeyPair,
@@ -54,10 +70,16 @@ import {
 } from '../lib/realtimeClient';
 import { checkForAppUpdateNow, getAppBuildId } from '../lib/pwaUpdater';
 import {
+  getCachedPushDiagnostics,
+  PushDiagnostics,
+  syncPushSubscription,
+} from '../lib/fcmClient';
+import {
   AlertCycleFrequency,
   AlertCycleMode,
   deliverPushNotification,
   evaluateAlertCycle,
+  getNotificationEnvironmentStatus,
   getNotificationPermissionState,
   loadNotificationPrefs,
   NotificationPrefs,
@@ -67,11 +89,13 @@ import {
 import {
   clearCustomRingtone,
   loadCustomRingtone,
+  playMessageNotificationChime,
   playRingtonePreview,
   RINGTONE_PRESETS,
   RingtonePreset,
   saveCustomRingtoneFile,
   stopRingtonePreview,
+  unlockAudioEngine,
 } from '../lib/ringtoneEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -97,6 +121,9 @@ interface SettingsDialogProps {
   onThemeChange: (theme: AirHubThemeId) => void;
   onToggleColorMode?: () => void;
   onOpenMediaPermissions: () => void;
+  onOpenBackgroundPermissions?: () => void;
+  onOpenPhoneVerify?: () => void;
+  onUpgradeGuest?: () => Promise<void>;
   onNotificationPrefsChanged?: (prefs: NotificationPrefs) => void;
   onKeysUpdated: (privateKey: CryptoKey) => void;
   onSignOut: () => void;
@@ -114,6 +141,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onThemeChange,
   onToggleColorMode,
   onOpenMediaPermissions,
+  onOpenBackgroundPermissions,
+  onOpenPhoneVerify,
+  onUpgradeGuest,
   onNotificationPrefsChanged,
   onKeysUpdated,
   onSignOut,
@@ -140,6 +170,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [availability, setAvailability] = useState<AvailabilityStatus>(me.availability);
   const [avatarUrl, setAvatarUrl] = useState(me.avatarUrl || '');
   const [theme, setTheme] = useState<AirHubThemeId>(activeTheme);
+  const [callBg, setCallBg] = useState<CallBackgroundId>(() => loadCallBackgroundId());
+  const [banglaFontMode, setBanglaFontMode] = useState<BanglaFontMode>(() => loadBanglaFontMode());
+  const [appIconId, setAppIconId] = useState<AppIconId>(() => getSavedAppIconId());
   const [relayOnlyMode, setRelayOnlyMode] = useState(privateSettings.relayOnlyMode);
   const [autoReconnect, setAutoReconnect] = useState(privateSettings.autoReconnect);
 
@@ -154,6 +187,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
   );
+  const [pushDiag, setPushDiag] = useState<PushDiagnostics>(() => getCachedPushDiagnostics());
+  const [syncingPush, setSyncingPush] = useState(false);
   const [storedRingtoneName, setStoredRingtoneName] = useState<string>('');
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -181,6 +216,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setShowRestoreBox(false);
       setNotifPrefs(loadNotificationPrefs(me.uid));
       setPermState(getNotificationPermissionState());
+      setPushDiag(getCachedPushDiagnostics());
+      if (auth.currentUser && getNotificationPermissionState() === 'granted') {
+        void syncPushSubscription({ user: auth.currentUser }).then(setPushDiag);
+      }
       void loadCustomRingtone(me.uid).then((rec) => {
         setStoredRingtoneName(rec?.name || '');
       });
@@ -199,20 +238,45 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   };
 
   const handleRequestPush = async () => {
+    unlockAudioEngine();
     const res = await requestPushNotificationPermission();
     setPermState(res);
     if (res === 'granted') {
-      toast.success('Push notifications enabled for AirHub');
+      if (auth.currentUser) {
+        setSyncingPush(true);
+        await syncPushSubscription({ user: auth.currentUser, forceRefresh: true })
+          .then(setPushDiag)
+          .finally(() => setSyncingPush(false));
+      }
+      playMessageNotificationChime(notifPrefs.soundEnabled, notifPrefs.vibrationEnabled);
+      toast.success('Push notifications & sound alerts enabled for AirHub');
       void deliverPushNotification({
         title: 'AirHub Push Alerts Ready',
         body: 'You will now receive instant alerts for new messages, cycles, and calls.',
         tag: 'airhub-push-ready',
+        silent: !notifPrefs.soundEnabled,
         data: { kind: 'message', section: 'chats', url: '/' },
       });
     } else if (res === 'denied') {
       toast.error('Notifications blocked in browser settings — allow them in site permissions.');
     } else {
       toast.info('Notifications are not supported in this browser.');
+    }
+  };
+
+  const handleResyncPush = async () => {
+    if (!auth.currentUser) return;
+    setSyncingPush(true);
+    try {
+      const diag = await syncPushSubscription({ user: auth.currentUser, forceRefresh: true });
+      setPushDiag(diag);
+      if (diag.fcmTokenActive || diag.webPushActive) {
+        toast.success('Push channel synced with this device');
+      } else {
+        toast.info(diag.lastError || 'Notification permission is required for push sync');
+      }
+    } finally {
+      setSyncingPush(false);
     }
   };
 
@@ -394,7 +458,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto scrollbar-thin liquid-glass">
+      <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto scrollbar-thin bg-card border-border">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-primary" /> Settings &amp; Hybrid Profile
@@ -404,7 +468,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
         <div className="space-y-5">
           {/* Verification Tier Card */}
           {activeBadge && (
-            <section className="rounded-2xl liquid-glass-card shimmer-sweep p-4 space-y-2">
+            <section className="rounded-2xl bg-secondary/60 border border-border p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <VerifiedBadge
                   tier={activeBadge}
@@ -428,8 +492,84 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             </section>
           )}
 
+          {/* Phone Verification & Guest Status */}
+          {me.isGuest ? (
+            <section className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <span>Guest Session (2-Hour Limit)</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {me.guestExpiresAtMs
+                    ? `Expires at ${new Date(me.guestExpiresAtMs).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}. No phone or email required.`
+                    : 'Guest accounts expire automatically after 2 hours.'}
+                </p>
+              </div>
+              {onUpgradeGuest && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-9 rounded-full shrink-0"
+                  onClick={() => {
+                    setOpen(false);
+                    void onUpgradeGuest();
+                  }}
+                >
+                  Link Google
+                </Button>
+              )}
+            </section>
+          ) : (
+            <section className="rounded-2xl bg-secondary/50 border border-border p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold flex items-center gap-1.5">
+                  <Phone className="w-4 h-4 text-primary" />
+                  <span>
+                    {privateSettings.phoneVerifiedAtMs
+                      ? 'Verified Phone Number'
+                      : 'Phone Verification Required'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {privateSettings.phoneVerifiedAtMs
+                    ? `${privateSettings.phoneNumber || 'Verified'} · Only visible to people you permit`
+                    : (() => {
+                        const deadline =
+                          privateSettings.phoneDeadlineAtMs ||
+                          Date.now() + PHONE_VERIFICATION_GRACE_MS;
+                        const remHours = Math.max(
+                          0,
+                          Math.ceil((deadline - Date.now()) / (60 * 60 * 1000))
+                        );
+                        return remHours >= 24
+                          ? `Verify within ${Math.ceil(remHours / 24)} day(s) to prevent suspension.`
+                          : `Verify within ${remHours} hour(s) to prevent suspension.`;
+                      })()}
+                </p>
+              </div>
+              {onOpenPhoneVerify && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={privateSettings.phoneVerifiedAtMs ? 'outline' : 'default'}
+                  className="h-9 rounded-full shrink-0"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenPhoneVerify();
+                  }}
+                >
+                  {privateSettings.phoneVerifiedAtMs ? 'Change' : 'Verify OTP'}
+                </Button>
+              )}
+            </section>
+          )}
+
           {/* Profile & Hybrid Account Section */}
-          <section className="rounded-2xl liquid-glass-card p-4 space-y-3">
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3">
             <div className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">
               Account Identity
             </div>
@@ -465,7 +605,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             <div className="flex items-center gap-3">
               <Avatar className="w-12 h-12 ring-2 ring-primary/30">
                 {avatarUrl && <AvatarImage src={avatarUrl} alt={name || me.displayName} />}
-                <AvatarFallback className="gradient-brand text-primary-foreground font-semibold">
+                <AvatarFallback className="bg-primary text-primary-foreground font-semibold">
                   {(name || me.displayName).charAt(0).toUpperCase()}
                 </AvatarFallback>
               </Avatar>
@@ -624,7 +764,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             />
 
             <Button
-              className="w-full h-11 gradient-brand text-primary-foreground"
+              className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground"
               disabled={saving}
               onClick={() => void saveProfile()}
             >
@@ -686,10 +826,130 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 </button>
               ))}
             </div>
+
+            <div className="pt-2 border-t border-border/70 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold">Call Stage Background</span>
+                <span className="text-[10px] text-muted-foreground">Audio &amp; Video Calls</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {CALL_BACKGROUNDS.map((bg) => (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => {
+                      setCallBg(bg.id);
+                      saveCallBackgroundId(bg.id);
+                      toast.success(`Call background set to ${bg.label}`);
+                    }}
+                    className={`relative h-12 rounded-xl border-2 overflow-hidden cursor-pointer ${
+                      callBg === bg.id
+                        ? 'border-primary ring-2 ring-primary/30'
+                        : 'border-border hover:border-primary/50'
+                    }`}
+                    style={{ background: bg.preview }}
+                  >
+                    {callBg === bg.id && (
+                      <span className="absolute top-1 right-1 bg-primary text-primary-foreground rounded-full p-0.5">
+                        <Check className="w-2.5 h-2.5" />
+                      </span>
+                    )}
+                    <span className="absolute bottom-1 left-1.5 text-[10px] font-medium text-white bg-black/55 px-1.5 rounded">
+                      {bg.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-border/70 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold font-bangla">
+                  Bangla Font · SolaimanLipi (বাংলা)
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  Maateen SolaimanLipi active for Bengali text
+                </div>
+              </div>
+              <div className="flex items-center gap-1 rounded-xl border border-border bg-background/60 p-0.5 shrink-0">
+                {(['auto', 'priority'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setBanglaFontMode(m);
+                      applyBanglaFontMode(m);
+                      toast.success(
+                        m === 'priority'
+                          ? 'SolaimanLipi prioritized globally'
+                          : 'SolaimanLipi set for Bangla script'
+                      );
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      banglaFontMode === m
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {m === 'auto' ? 'Bangla Auto' : 'Priority'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-border/70 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Sparkles className="w-3.5 h-3.5 text-primary" />
+                  <span>PWA App Icon &amp; Gradient</span>
+                </div>
+                <span className="text-[10px] text-muted-foreground">
+                  Changes tab favicon &amp; PWA icon
+                </span>
+              </div>
+              <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                {APP_ICON_PRESETS.map((preset) => {
+                  const selected = appIconId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setAppIconId(preset.id);
+                        applyAppIconAndManifest(preset.id);
+                        toast.success(`App icon set to ${preset.label}`);
+                      }}
+                      title={`${preset.label} · ${preset.tagline}`}
+                      className={`group flex flex-col items-center gap-1 p-1.5 rounded-2xl border transition cursor-pointer ${
+                        selected
+                          ? 'border-primary bg-primary/10 ring-2 ring-primary/25'
+                          : 'border-border/70 bg-background/60 hover:border-primary/40'
+                      }`}
+                    >
+                      <div className="relative w-11 h-11 rounded-xl overflow-hidden shadow-sm group-hover:scale-105 transition-transform">
+                        <img
+                          src={preset.svgPath}
+                          alt={preset.label}
+                          className="w-full h-full object-cover"
+                        />
+                        {selected && (
+                          <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-primary-foreground grid place-items-center shadow">
+                            <Check className="w-2.5 h-2.5" />
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-semibold truncate w-full text-center">
+                        {preset.label.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </section>
 
           {/* Your AirHub ID */}
-          <section className="rounded-2xl liquid-glass-card p-4">
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4">
             <div className="text-xs uppercase tracking-wider text-muted-foreground mb-2">
               Your AirHub ID
             </div>
@@ -704,7 +964,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </section>
 
           {/* Camera, Audio & Call Routing */}
-          <section className="rounded-2xl liquid-glass-card p-4 space-y-3">
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="text-sm font-semibold">Call &amp; Device Routing</div>
               <Button
@@ -743,7 +1003,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </section>
 
           {/* Push Notifications, WhatsApp Alert Cycle, Missed Call Reminder & Device Ringtone */}
-          <section className="rounded-2xl liquid-glass-card p-4 space-y-3.5">
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold">
                 <BellRing className="w-4 h-4 text-primary" />
@@ -768,15 +1028,64 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               </span>
             </div>
 
-            {permState !== 'granted' && permState !== 'unsupported' && (
+            {permState !== 'granted' && permState !== 'unsupported' ? (
               <Button
                 type="button"
                 size="sm"
-                className="w-full h-9 gradient-brand text-primary-foreground"
+                className="w-full h-9 bg-primary hover:bg-primary/90 text-primary-foreground"
+                disabled={syncingPush}
                 onClick={() => void handleRequestPush()}
               >
                 <Bell className="w-3.5 h-3.5 mr-1.5" />
-                Enable Browser &amp; PWA Push Notifications
+                {syncingPush ? 'Registering…' : 'Enable Browser & PWA Push Notifications'}
+              </Button>
+            ) : (
+              permState === 'granted' && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-secondary/50 border border-border/60 px-3 py-2 text-[11px]">
+                  <div className="min-w-0 text-muted-foreground">
+                    <span className="font-semibold text-foreground">
+                      {pushDiag.fcmTokenActive
+                        ? 'FCM + Web Push Active'
+                        : pushDiag.webPushActive
+                        ? 'Web Push Active'
+                        : 'Service Worker Ready'}
+                    </span>
+                    <span className="block truncate">
+                      {!getNotificationEnvironmentStatus().vibrationSupported
+                        ? 'Vibration API unavailable on this device (sound & banner alerts active)'
+                        : pushDiag.standalonePwa
+                        ? 'Installed PWA channel active'
+                        : 'Browser background push active'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingPush}
+                    onClick={() => void handleResyncPush()}
+                    className="text-[11px] font-semibold text-primary hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {syncingPush ? 'Syncing…' : 'Re-sync'}
+                  </button>
+                </div>
+              )
+            )}
+
+            {onOpenBackgroundPermissions && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="w-full h-9 text-xs justify-between"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenBackgroundPermissions();
+                }}
+              >
+                <span className="flex items-center gap-1.5">
+                  <BatteryCharging className="w-3.5 h-3.5 text-primary" />
+                  <span>Background Run &amp; Battery Settings</span>
+                </span>
+                <span className="text-[10px] font-semibold text-primary">Configure</span>
               </Button>
             )}
 
@@ -913,21 +1222,50 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold">
                   <Music className="w-3.5 h-3.5 text-primary" />
-                  <span>Call Ringtone</span>
+                  <span>Call &amp; Message Alerts (Airhub Chime + Glass Chime)</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void playRingtonePreview(
-                      me.uid,
-                      notifPrefs.ringtonePreset,
-                      notifPrefs.vibrationEnabled
-                    )
-                  }
-                  className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                >
-                  Preview &amp; Vibrate
-                </button>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioEngine();
+                      playMessageNotificationChime(true, notifPrefs.vibrationEnabled);
+                    }}
+                    className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    Test Message
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioEngine();
+                      void playRingtonePreview(
+                        me.uid,
+                        notifPrefs.ringtonePreset,
+                        notifPrefs.vibrationEnabled,
+                        'audio'
+                      );
+                    }}
+                    className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    Voice Ring
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudioEngine();
+                      void playRingtonePreview(
+                        me.uid,
+                        notifPrefs.ringtonePreset,
+                        notifPrefs.vibrationEnabled,
+                        'video'
+                      );
+                    }}
+                    className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    Video Ring
+                  </button>
+                </div>
               </div>
 
               <select
@@ -969,7 +1307,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       void clearCustomRingtone(me.uid).then(() => {
                         setStoredRingtoneName('');
                         updateNotifPref({
-                          ringtonePreset: 'classic-bell',
+                          ringtonePreset: 'glass-chime',
                           customRingtoneName: undefined,
                         });
                         toast.success('Removed custom device ringtone');
@@ -996,7 +1334,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </section>
 
           {/* E2EE Key Backup */}
-          <section className="rounded-2xl liquid-glass-card p-4 space-y-3">
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3">
             <div className="flex items-start gap-3">
               <KeyRound className="w-5 h-5 text-primary mt-0.5 shrink-0" />
               <div className="flex-1 min-w-0">
@@ -1014,7 +1352,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 type="button"
                 onClick={() => void exportKey()}
                 disabled={!hasLocalPrivateKey}
-                className="flex-1 h-10 gradient-brand text-primary-foreground"
+                className="flex-1 h-10 bg-primary hover:bg-primary/90 text-primary-foreground"
               >
                 <Download className="w-4 h-4 mr-1" /> Export
               </Button>
@@ -1080,7 +1418,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </section>
 
           {/* App Installation & Instant Auto-Updates */}
-          <section className="rounded-2xl liquid-glass-card p-4 space-y-3">
+          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-sm font-semibold">App &amp; Auto-Updates</div>

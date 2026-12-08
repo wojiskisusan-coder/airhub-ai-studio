@@ -112,7 +112,7 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto scrollbar-thin liquid-glass">
+      <DialogContent className="max-w-lg max-h-[88vh] overflow-y-auto scrollbar-thin bg-card border-border">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Users className="w-5 h-5 text-primary" />
@@ -161,7 +161,7 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
           </div>
 
           {/* Photo + Accent Picker */}
-          <div className="flex items-center gap-4 rounded-2xl liquid-glass-card p-3.5">
+          <div className="flex items-center gap-4 rounded-2xl bg-secondary/50 border border-border p-3.5">
             <Avatar className="w-16 h-16 ring-2 ring-primary/30 shrink-0">
               {photoUrl && <AvatarImage src={photoUrl} alt={name || 'Group photo'} />}
               <AvatarFallback
@@ -322,7 +322,7 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
           <Button
             type="submit"
             disabled={submitting || !name.trim()}
-            className="w-full h-11 gradient-brand text-primary-foreground"
+            className="w-full h-11 bg-primary hover:bg-primary/90 text-primary-foreground"
           >
             {submitting && <Loader2 className="w-4 h-4 animate-spin mr-1.5" />}
             {kind === 'community' ? 'Launch Community' : 'Create Group'}

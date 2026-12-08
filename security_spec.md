@@ -7,6 +7,7 @@
 4. Call session isolation: Call signaling documents under `/calls/{callId}` and WebRTC signals under `/calls/{callId}/signals/{signalId}` can only be read by active call participants (`callerId`, `calleeId`, or `participantIds`), terminal `'ended'` status blocks new signals and cannot be reverted, and signals enforce `senderId == request.auth.uid` and immutability.
 5. Strict schema & immutability: All IDs validate `^[a-zA-Z0-9_\-]+$` and `<= 128` chars, timestamps validate `== request.time`, and `hasOnly()` blocks ghost/shadow fields.
 6. Ephemeral 24h statuses: Documents under `/statuses/{statusId}` enforce `isPublic == true`, `authorId == request.auth.uid` on create, `createdAt == request.time`, immutability (`update: if false`), and delete restricted to the author or super-admin.
+7. Push token ownership: FCM and Web Push tokens live under `/users/{userId}/pushTokens/{tokenId}` and are strictly readable, writable, and deletable only by `request.auth.uid == userId` (never leaked across users). Call expiration (`expiresAtMs`) and `endReason` validate bounds and terminal `'ended'` state immutability.
 
 ## Dirty Dozen Adversarial Payloads (All Must Return PERMISSION_DENIED)
 1. Unauthenticated read of `/users/uidA` -> DENIED.
@@ -21,3 +22,4 @@
 10. Sender spoofing: User B writing message in `uidA_uidB` with `senderId: "uidA"` or forging `typingAUntil` when signed in as `participantB` -> DENIED.
 11. Re-opening an ended call (`/calls/call1` transition `ended -> active`) -> DENIED.
 12. Mutating immutable `callerId` or `roomToken` on `/calls/call1` update -> DENIED.
+13. User B reading, creating, updating, or deleting `/users/uidA/pushTokens/{tokenId}` -> DENIED.

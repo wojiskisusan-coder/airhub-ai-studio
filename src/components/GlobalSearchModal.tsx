@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
 import {
   Briefcase,
   Globe,
@@ -12,9 +11,13 @@ import {
   Video,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { GroupDoc, UserPublicProfile } from '../types/chat';
-import { db } from '../lib/firebase';
-import { joinPublicCommunity } from '../lib/realtimeClient';
+import { ConversationDoc, GroupDoc, UserPublicProfile } from '../types/chat';
+import { makeConversationId } from '../lib/firebase';
+import {
+  getConversationAccessState,
+  joinPublicCommunity,
+  lookupUserByUidOrHandle,
+} from '../lib/realtimeClient';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -26,6 +29,7 @@ interface GlobalSearchModalProps {
   onOpenChange: (open: boolean) => void;
   currentUser: UserPublicProfile;
   allUsers: UserPublicProfile[];
+  conversations?: ConversationDoc[];
   publicCommunities: GroupDoc[];
   onlineAccounts: string[];
   onStartChat: (user: UserPublicProfile) => void;
@@ -40,6 +44,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   onOpenChange,
   currentUser,
   allUsers,
+  conversations = [],
   publicCommunities,
   onlineAccounts,
   onStartChat,
@@ -115,17 +120,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       .sort((a, b) => b.memberIds.length - a.memberIds.length);
   }, [publicCommunities, filter, queryText]);
 
-  const handleDirectUidLookup = async () => {
+  const handleDirectLookup = async () => {
     const raw = queryText.trim();
-    if (!raw || !/^[a-zA-Z0-9_-]+$/.test(raw)) return;
-    if (combinedUsers.some((u) => u.uid === raw)) return;
+    if (!raw) return;
     setLookingUp(true);
     try {
-      const snap = await getDoc(doc(db, 'users', raw));
-      if (snap.exists()) {
-        setUidLookupResult(snap.data() as UserPublicProfile);
+      const found = await lookupUserByUidOrHandle(raw);
+      if (found && found.uid !== currentUser.uid) {
+        setUidLookupResult(found);
+      } else if (found && found.uid === currentUser.uid) {
+        toast.info('That is your own AirHub account');
       } else {
-        toast.info('No account found with that exact UID');
+        toast.info('No account found with that exact @handle or UID');
       }
     } catch {
       toast.error('Lookup failed');
@@ -156,7 +162,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[88vh] flex flex-col liquid-glass p-0 overflow-hidden">
+      <DialogContent className="max-w-2xl max-h-[88vh] flex flex-col bg-card border-border p-0 overflow-hidden">
         <DialogHeader className="px-5 py-4 border-b border-border/60 shrink-0">
           <DialogTitle className="flex items-center gap-2 text-base">
             <Globe className="w-5 h-5 text-primary" />
@@ -175,22 +181,22 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    void handleDirectUidLookup();
+                    void handleDirectLookup();
                   }
                 }}
-                placeholder="Search people, @handle, company, skills, UID, or communities…"
+                placeholder="Find person by @handle or UID, or search communities…"
                 className="pl-9 h-11"
               />
             </div>
-            {queryText.trim() && /^[a-zA-Z0-9_-]{8,}$/.test(queryText.trim()) && (
+            {queryText.trim() && (
               <Button
                 type="button"
                 variant="outline"
                 className="h-11 shrink-0"
                 disabled={lookingUp}
-                onClick={() => void handleDirectUidLookup()}
+                onClick={() => void handleDirectLookup()}
               >
-                {lookingUp ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Lookup UID'}
+                {lookingUp ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Find User'}
               </Button>
             )}
           </div>
@@ -234,7 +240,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                   return (
                     <div
                       key={comm.id}
-                      className="rounded-2xl liquid-glass-card p-3 flex items-center justify-between gap-3"
+                      className="rounded-2xl bg-secondary/50 border border-border/80 p-3 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <Avatar className="w-11 h-11 ring-2 ring-primary/20 shrink-0">
@@ -262,7 +268,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                       <Button
                         size="sm"
                         className={`min-h-[40px] shrink-0 ${
-                          isMember ? '' : 'gradient-brand text-primary-foreground'
+                          isMember ? '' : 'bg-primary hover:bg-primary/90 text-primary-foreground'
                         }`}
                         variant={isMember ? 'outline' : 'default'}
                         disabled={joiningGroupId === comm.id}
@@ -287,17 +293,25 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             <section className="space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-primary" />
-                <span>Global Accounts · {matchingUsers.length}</span>
+                <span>Contacts &amp; Lookup Results · {matchingUsers.length}</span>
               </div>
               <div className="grid grid-cols-1 gap-2">
                 {matchingUsers.map((person) => {
                   const isOnline = onlineAccounts.includes(person.uid);
                   const isPro =
                     person.accountType === 'hybrid' || person.accountType === 'enterprise';
+                  const convId = makeConversationId(currentUser.uid, person.uid);
+                  const conv = conversations.find((c) => c.id === convId);
+                  const access = getConversationAccessState(
+                    conv,
+                    currentUser.uid,
+                    Boolean(currentUser.isGuest),
+                    person
+                  );
                   return (
                     <div
                       key={person.uid}
-                      className="rounded-2xl liquid-glass-card p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="rounded-2xl bg-secondary/50 border border-border/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <div className="relative shrink-0">
@@ -342,6 +356,15 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                             {person.company ? ` @ ${person.company}` : ''}
                             {person.location ? ` · ${person.location}` : ''}
                           </div>
+                          {access.isUnverified && (
+                            <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium mt-0.5">
+                              {access.isPendingOutgoing
+                                ? 'Request sent · Unverified'
+                                : access.isPendingIncoming
+                                ? 'Incoming message request · Unverified'
+                                : 'Unverified · Request required before chatting/calling'}
+                            </p>
+                          )}
                           {person.skills && person.skills.length > 0 && (
                             <p className="text-[11px] text-muted-foreground truncate mt-0.5">
                               {person.skills.slice(0, 4).join(' · ')}
@@ -353,19 +376,21 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                       <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                         <Button
                           size="sm"
-                          className="min-h-[40px] gradient-brand text-primary-foreground"
+                          className="min-h-[40px] bg-primary hover:bg-primary/90 text-primary-foreground"
                           onClick={() => {
                             onStartChat(person);
                             onOpenChange(false);
                           }}
                         >
-                          <MessageCircle className="w-4 h-4 mr-1" /> Chat
+                          <MessageCircle className="w-4 h-4 mr-1" />
+                          {access.canSendMessages ? 'Chat' : 'Request'}
                         </Button>
                         <Button
                           size="icon"
                           variant="outline"
                           className="h-10 w-10"
-                          title="Voice call"
+                          disabled={!access.canCall}
+                          title={access.canCall ? 'Voice call' : 'Accept message request first'}
                           onClick={() => {
                             onStartCall(person, 'audio');
                             onOpenChange(false);
@@ -377,7 +402,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                           size="icon"
                           variant="outline"
                           className="h-10 w-10"
-                          title="Video call"
+                          disabled={!access.canCall}
+                          title={access.canCall ? 'Video call' : 'Accept message request first'}
                           onClick={() => {
                             onStartCall(person, 'video');
                             onOpenChange(false);
@@ -395,7 +421,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
           {matchingUsers.length === 0 && matchingCommunities.length === 0 && (
             <div className="py-12 text-center text-sm text-muted-foreground">
-              No matching accounts or communities found. Try another keyword or paste a user UID.
+              Enter someone&apos;s exact <span className="font-mono">@handle</span> or UID above and press Enter or &ldquo;Find User&rdquo;.
             </div>
           )}
         </div>

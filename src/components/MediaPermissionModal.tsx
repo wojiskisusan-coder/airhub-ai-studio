@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
   Camera,
   CheckCircle2,
   Mic,
@@ -9,14 +10,23 @@ import {
   X,
 } from 'lucide-react';
 import {
+  checkMediaPermissionStatus,
   enumerateMediaDevices,
   requestDeviceMedia,
 } from '../lib/callTransport';
+import {
+  getNotificationPermissionState,
+  requestPushNotificationPermission,
+} from '../lib/notificationEngine';
+import { auth } from '../lib/firebase';
+import { syncPushSubscription } from '../lib/fcmClient';
+import { unlockAudioEngine } from '../lib/ringtoneEngine';
 import { MediaDeviceChoices } from '../types/chat';
 import { Button } from './ui/button';
 
 interface MediaPermissionModalProps {
   mode: 'audio' | 'video';
+  startupSetup?: boolean;
   initialVideoId?: string;
   initialAudioId?: string;
   actionLabel?: string;
@@ -30,6 +40,7 @@ interface MediaPermissionModalProps {
 
 export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
   mode,
+  startupSetup = false,
   initialVideoId = '',
   initialAudioId = '',
   actionLabel = 'Continue',
@@ -47,6 +58,15 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
   const [audioOnlyFallback, setAudioOnlyFallback] = useState(mode === 'audio');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [micLevel, setMicLevel] = useState(0);
+  const [permSnapshot, setPermSnapshot] = useState<{
+    camera: PermissionState | 'unknown';
+    microphone: PermissionState | 'unknown';
+    notifications: NotificationPermission | 'unsupported';
+  }>({
+    camera: 'unknown',
+    microphone: 'unknown',
+    notifications: getNotificationPermissionState(),
+  });
 
   const previewStreamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -76,19 +96,50 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
         selectedAudioId: prev.selectedAudioId || list.selectedAudioId,
       }));
     });
+    void checkMediaPermissionStatus().then((st) => {
+      setPermSnapshot({
+        camera: st.camera,
+        microphone: st.microphone,
+        notifications: getNotificationPermissionState(),
+      });
+    });
     return () => {
       stopPreview();
     };
   }, []);
+
+  useEffect(() => {
+    if (!granted || audioOnlyFallback) return;
+    const stream = previewStreamRef.current;
+    const el = videoRef.current;
+    if (el && stream && stream.getVideoTracks().length > 0) {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      void el.play().catch(() => {});
+    }
+  }, [granted, audioOnlyFallback, requesting]);
 
   const handleRequestAccess = async (
     targetMode: 'audio' | 'video',
     videoId?: string,
     audioId?: string
   ) => {
+    unlockAudioEngine();
     setRequesting(true);
     setErrorMsg(null);
     stopPreview();
+
+    if (startupSetup && getNotificationPermissionState() === 'default') {
+      const notifRes = await requestPushNotificationPermission().catch(
+        () => 'default' as NotificationPermission
+      );
+      if (notifRes === 'granted' && auth.currentUser) {
+        void syncPushSubscription({ user: auth.currentUser, forceRefresh: true });
+      }
+    } else if (getNotificationPermissionState() === 'granted' && auth.currentUser) {
+      void syncPushSubscription({ user: auth.currentUser });
+    }
 
     const result = await requestDeviceMedia({
       mode: targetMode,
@@ -99,7 +150,17 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
     previewStreamRef.current = result.stream;
     setAudioOnlyFallback(result.audioOnlyFallback || targetMode === 'audio');
 
-    const refreshed = await enumerateMediaDevices();
+    const [refreshed, st] = await Promise.all([
+      enumerateMediaDevices(),
+      checkMediaPermissionStatus(),
+    ]);
+    setPermSnapshot({
+      camera:
+        result.stream.getVideoTracks().length > 0 ? 'granted' : st.camera,
+      microphone:
+        result.stream.getAudioTracks().length > 0 ? 'granted' : st.microphone,
+      notifications: getNotificationPermissionState(),
+    });
     setDevices((prev) => ({
       cameras: refreshed.cameras,
       microphones: refreshed.microphones,
@@ -121,7 +182,11 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
       const audioTrack = result.stream.getAudioTracks()[0];
       if (audioTrack) {
         try {
-          const ctx = new AudioContext();
+          const AudioCtx =
+            window.AudioContext ||
+            (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) throw new Error('AudioContext unavailable');
+          const ctx = new AudioCtx();
           audioCtxRef.current = ctx;
           const src = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
           const analyser = ctx.createAnalyser();
@@ -166,15 +231,21 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
       <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl">
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl gradient-brand text-primary-foreground">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs">
               {mode === 'video' ? <Camera className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
             </div>
             <div>
               <h2 id="media-perm-title" className="text-sm font-bold">
-                {mode === 'video' ? 'Camera & Microphone Access' : 'Microphone Access'}
+                {startupSetup
+                  ? 'Enable Voice, Video & Wake Alerts'
+                  : mode === 'video'
+                  ? 'Camera & Microphone Access'
+                  : 'Microphone Access'}
               </h2>
               <p className="text-xs text-muted-foreground">
-                Allow access so your audio and video can be shared in this call
+                {startupSetup
+                  ? 'Authorize voice, video, and call wake notifications so incoming calls work right away'
+                  : 'Allow access so your audio and video can be shared in this call'}
               </p>
             </div>
           </div>
@@ -194,7 +265,51 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
         </div>
 
         <div className="p-6 space-y-4">
-          <div className="relative flex h-48 w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-black/60">
+          {startupSetup && (
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-xl border border-border bg-secondary/40 px-3 py-2 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <Mic className="h-3.5 w-3.5 text-primary" />
+                  <span>Voice</span>
+                </div>
+                <span
+                  className={`mt-1 block text-[10px] font-semibold ${
+                    permSnapshot.microphone === 'granted' ? 'text-emerald-500' : 'text-amber-500'
+                  }`}
+                >
+                  {permSnapshot.microphone === 'granted' ? 'Ready' : 'Needs access'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-border bg-secondary/40 px-3 py-2 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <Video className="h-3.5 w-3.5 text-primary" />
+                  <span>Video</span>
+                </div>
+                <span
+                  className={`mt-1 block text-[10px] font-semibold ${
+                    permSnapshot.camera === 'granted' ? 'text-emerald-500' : 'text-amber-500'
+                  }`}
+                >
+                  {permSnapshot.camera === 'granted' ? 'Ready' : 'Needs access'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-border bg-secondary/40 px-3 py-2 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <Bell className="h-3.5 w-3.5 text-primary" />
+                  <span>Wake Alerts</span>
+                </div>
+                <span
+                  className={`mt-1 block text-[10px] font-semibold ${
+                    permSnapshot.notifications === 'granted' ? 'text-emerald-500' : 'text-amber-500'
+                  }`}
+                >
+                  {permSnapshot.notifications === 'granted' ? 'Ready' : 'Enable'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="relative flex h-44 w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-black/60">
             {granted && !audioOnlyFallback ? (
               <video
                 ref={videoRef}
@@ -216,7 +331,9 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
                   <>
                     <ShieldCheck className="h-8 w-8 text-primary" />
                     <p className="mt-2 text-xs font-medium text-foreground">
-                      {mode === 'video'
+                      {startupSetup
+                        ? 'Allow camera, microphone, and call alerts once so AirHub is always call-ready'
+                        : mode === 'video'
                         ? 'AirHub needs permission to use your camera and microphone'
                         : 'AirHub needs permission to use your microphone'}
                     </p>
@@ -305,12 +422,12 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
                 onCancel();
               }}
             >
-              Cancel
+              {startupSetup ? 'Later' : 'Cancel'}
             </Button>
 
             {!granted ? (
               <>
-                {mode === 'video' && (
+                {mode === 'video' && !startupSetup && (
                   <Button
                     type="button"
                     variant="outline"
@@ -325,12 +442,14 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
                   type="button"
                   disabled={requesting}
                   onClick={() => void handleRequestAccess(mode)}
-                  className="gradient-brand text-primary-foreground"
+                  className="bg-primary text-primary-foreground hover:bg-primary/90"
                 >
                   {mode === 'video' ? <Video className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
                   <span>
                     {requesting
                       ? 'Requesting…'
+                      : startupSetup
+                      ? 'Enable All Voice, Video & Alerts'
                       : mode === 'video'
                       ? 'Allow Camera & Mic'
                       : 'Allow Microphone'}
@@ -341,7 +460,7 @@ export const MediaPermissionModal: React.FC<MediaPermissionModalProps> = ({
               <Button
                 type="button"
                 onClick={handleConfirm}
-                className="gradient-brand text-primary-foreground"
+                className="bg-primary text-primary-foreground hover:bg-primary/90"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 <span>{actionLabel}</span>

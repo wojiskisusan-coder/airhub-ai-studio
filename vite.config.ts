@@ -13,6 +13,7 @@ export default defineConfig(({ command }) => {
   return {
     define: {
       __APP_BUILD_ID__: JSON.stringify(buildId),
+      __IS_DEV_SERVER__: JSON.stringify(!isBuild),
     },
     plugins: [
       react(),
@@ -20,15 +21,27 @@ export default defineConfig(({ command }) => {
       VitePWA({
         registerType: 'autoUpdate',
         useCredentials: true,
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'sw-notifications.js'],
+        includeAssets: [
+          'icon.svg',
+          'favicon.ico',
+          'favicon-16x16.png',
+          'favicon-32x32.png',
+          'apple-touch-icon.png',
+          'app-icon-*.svg',
+          'app-icon-*.png',
+          'sw-notifications.js',
+          'firebase-messaging-sw.js',
+          'assets/aistudio/AirHub_Chime__trim_0_00-0_01__Audio_32e849c0.mp3',
+          'assets/aistudio/Glass_Chime_Notification_Audio_53803a48.mp3',
+        ],
         manifest: {
           id: '/',
           name: 'AirHub',
           short_name: 'AirHub',
           description:
             'End-to-end encrypted messaging with synchronized keys, file transfers, and resilient calling.',
-          theme_color: '#10b981',
-          background_color: '#111827',
+          theme_color: '#1A73E8',
+          background_color: '#0b141a',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
@@ -59,13 +72,17 @@ export default defineConfig(({ command }) => {
           skipWaiting: true,
           clientsClaim: true,
           importScripts: isBuild ? ['/sw-notifications.js'] : undefined,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mp3}'],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/ws/,
+            /^\/assets\//,
             /^\/__cookie_check/,
             /^\/version\.json/,
+            /^\/favicon\.ico/,
+            /^\/favicon-/,
+            /^\/app-icon-/,
           ],
           runtimeCaching: [
             {
@@ -99,8 +116,7 @@ export default defineConfig(({ command }) => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Writes dist/version.json on every production build so live PWAs detect deploys immediately

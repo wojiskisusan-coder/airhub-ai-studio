@@ -3,42 +3,73 @@ import {
   ArrowLeft,
   BarChart3,
   Camera,
+  Check,
   CheckCheck,
   ChevronDown,
+  Copy,
   FileText,
   FileUp,
+  Forward,
   Headphones,
   Image as ImageIcon,
   Info,
+  Loader2,
   Lock,
   MapPin,
   Mic,
   MoreVertical,
   Paperclip,
+  Pencil,
   Phone,
+  Pin,
+  PinOff,
+  Reply,
   Send,
   ShieldAlert,
   Smile,
+  SmilePlus,
   Square,
+  Trash2,
+  UserCheck,
   UserSquare2,
   Video,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { toast } from 'sonner';
-import { DecryptedMessage, UserPublicProfile } from '../types/chat';
-import { AirHubThemeId } from '../lib/chatThemes';
-import { formatAppError } from '../lib/firebase';
-import { encodeGifMessage, GifItem, parseGifMessage } from '../lib/gifLibrary';
 import {
+  ConversationDoc,
+  DecryptedMessage,
+  GroupDoc,
+  ReplyQuote,
+  UserPublicProfile,
+} from '../types/chat';
+import { AirHubThemeId } from '../lib/chatThemes';
+import { formatAppError, makeConversationId } from '../lib/firebase';
+import { encodeGifMessage, formatMessagePreviewText, GifItem, parseGifMessage } from '../lib/gifLibrary';
+import { isJumboEmojiOnly } from '../lib/iosEmoji';
+import { loadNotificationPrefs } from '../lib/notificationEngine';
+import { playMessageSentChime, unlockAudioEngine } from '../lib/ringtoneEngine';
+import {
+  deleteConversationMessage,
+  editConversationMessage,
+  getConversationAccessState,
   realtimeClient,
+  respondToConversationRequest,
+  sendConversationRequest,
   sendEncryptedAttachmentWithProgress,
   sendEncryptedTextMessage,
   sendTypingStateFirestore,
+  toggleConversationMessageReaction,
+  toggleConversationPin,
 } from '../lib/realtimeClient';
 import { AttachmentCard } from './AttachmentCard';
 import { ExpressionTray } from './ExpressionTray';
+import { ForwardMessageModal } from './ForwardMessageModal';
 import { GifMessageBubble } from './GifMessageBubble';
+import { RichEmojiComposer, RichEmojiComposerHandle } from './RichEmojiComposer';
+import { IosEmojiImg, RichEmojiText } from './RichEmojiText';
+import { SwipeableMessageRow } from './SwipeableMessageRow';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -48,14 +79,17 @@ import { Input } from './ui/input';
 interface ChatViewProps {
   currentUser: UserPublicProfile;
   peer: UserPublicProfile;
+  conversation?: ConversationDoc;
   messages: DecryptedMessage[];
   myPrivateKey: CryptoKey | null;
   conversationAesKey: CryptoKey | null;
   chatTheme: AirHubThemeId;
   isPeerOnline: boolean;
   isPeerTyping: boolean;
+  peerActivity?: 'idle' | 'typing' | 'recording';
   showInfoDrawer: boolean;
   contacts?: UserPublicProfile[];
+  groups?: GroupDoc[];
   onToggleInfoDrawer: () => void;
   onBack: () => void;
   onOptimisticMessage: (msg: DecryptedMessage) => void;
@@ -79,17 +113,22 @@ function formatDateBadge(ms: number): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
 export const ChatView: React.FC<ChatViewProps> = ({
   currentUser,
   peer,
+  conversation,
   messages,
   myPrivateKey,
   conversationAesKey,
   chatTheme,
   isPeerOnline,
   isPeerTyping,
+  peerActivity = 'idle',
   showInfoDrawer,
   contacts = [],
+  groups = [],
   onToggleInfoDrawer,
   onBack,
   onOptimisticMessage,
@@ -106,6 +145,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<ReplyQuote | null>(null);
+  const [editingMsg, setEditingMsg] = useState<DecryptedMessage | null>(null);
+  const [forwardMsg, setForwardMsg] = useState<DecryptedMessage | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [actionMessageId, setActionMessageId] = useState<string | null>(null);
 
   const [pollOpen, setPollOpen] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
@@ -113,18 +157,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [pollOptB, setPollOptB] = useState('');
 
   const [contactShareOpen, setContactShareOpen] = useState(false);
+  const [sendingRequest, setSendingRequest] = useState(false);
+  const [respondingRequest, setRespondingRequest] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<RichEmojiComposerHandle | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const cancelledRecordingRef = useRef<boolean>(false);
+  const unmountedRef = useRef<boolean>(false);
   const recordedChunksRef = useRef<Blob[]>([]);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const typingStopTimerRef = useRef<number | null>(null);
+  const recordingHeartbeatRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
   const lastFirestoreTypingAtRef = useRef<number>(0);
+
+  const effectiveActivity: 'idle' | 'typing' | 'recording' =
+    peerActivity !== 'idle' ? peerActivity : isPeerTyping ? 'typing' : 'idle';
 
   const scrollToBottom = (smooth = true) => {
     scrollRef.current?.scrollTo({
@@ -133,19 +188,57 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
   };
 
-  useEffect(() => {
-    scrollToBottom(true);
-  }, [messages.length, peer.uid, isPeerTyping]);
+  const scrollToMessage = (messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) {
+      toast.info('Pinned or replied message is outside current history');
+      return;
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedId(messageId);
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedId(null);
+    }, 1500);
+  };
 
   useEffect(() => {
+    scrollToBottom(true);
+  }, [messages.length, peer.uid, effectiveActivity]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (typingStopTimerRef.current) {
         window.clearTimeout(typingStopTimerRef.current);
+      }
+      if (highlightTimerRef.current) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      if (recordingHeartbeatRef.current) {
+        window.clearInterval(recordingHeartbeatRef.current);
+        recordingHeartbeatRef.current = null;
+      }
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        cancelledRecordingRef.current = true;
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (recordingStreamRef.current) {
+        recordingStreamRef.current.getTracks().forEach((t) => t.stop());
+        recordingStreamRef.current = null;
       }
       realtimeClient.send('typing:state', { targetId: null, peerId: peer.uid });
       if (lastFirestoreTypingAtRef.current > 0) {
         lastFirestoreTypingAtRef.current = 0;
-        void sendTypingStateFirestore(currentUser.uid, peer.uid, false);
+        void sendTypingStateFirestore(currentUser.uid, peer.uid, false, 'typing');
+        void sendTypingStateFirestore(currentUser.uid, peer.uid, false, 'recording');
       }
     };
   }, [currentUser.uid, peer.uid]);
@@ -194,18 +287,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  const sendDirectText = async (body: string) => {
+  const sendDirectText = async (body: string, activeReply: ReplyQuote | null = replyingTo) => {
     const t = body.trim();
     if (!t || sending || !myPrivateKey) return false;
+    unlockAudioEngine();
     setSending(true);
     try {
       await sendEncryptedTextMessage({
         myUid: currentUser.uid,
+        myDisplayName: currentUser.displayName,
         myPublicKeyX: currentUser.publicKeyJwk?.x,
         peer,
         myPrivateKey,
         text: t,
+        replyTo: activeReply || undefined,
       });
+      setReplyingTo(null);
+      playMessageSentChime(loadNotificationPrefs(currentUser.uid).soundEnabled);
       return true;
     } catch (err) {
       toast.error(formatAppError(err, 'Unable to send message'));
@@ -218,6 +316,36 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const send = async () => {
     const t = text.trim();
     if (!t || sending || !myPrivateKey) return;
+
+    if (editingMsg) {
+      const target = editingMsg;
+      setSending(true);
+      setText('');
+      setEditingMsg(null);
+      setEmojiOpen(false);
+      setAttachSheetOpen(false);
+      try {
+        await editConversationMessage({
+          myUid: currentUser.uid,
+          myPublicKeyX: currentUser.publicKeyJwk?.x,
+          peer,
+          myPrivateKey,
+          messageId: target.id,
+          nextText: t,
+          replyTo: target.replyTo,
+        });
+        toast.success('Message updated');
+      } catch (err) {
+        toast.error(formatAppError(err, 'Unable to update message'));
+        setText(t);
+        setEditingMsg(target);
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    const activeReply = replyingTo;
     setText('');
     setEmojiOpen(false);
     setAttachSheetOpen(false);
@@ -228,7 +356,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     lastTypingEmitRef.current = 0;
     lastFirestoreTypingAtRef.current = 0;
     realtimeClient.send('typing:state', { targetId: null, peerId: peer.uid });
-    const ok = await sendDirectText(t);
+    const ok = await sendDirectText(t, activeReply);
     if (!ok) setText(t);
   };
 
@@ -239,7 +367,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     setAttachSheetOpen(false);
     const caption = text.trim();
+    const activeReply = replyingTo;
     if (caption) setText('');
+    if (activeReply) setReplyingTo(null);
     const controller = new AbortController();
     let activeAttachmentId = '';
 
@@ -251,6 +381,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         peer,
         myPrivateKey,
         caption,
+        replyTo: activeReply || undefined,
         signal: controller.signal,
         onOptimisticStart: (pendingMsg) => {
           activeAttachmentId = pendingMsg.attachment?.id || '';
@@ -266,6 +397,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onLocalAttachmentError(messageId, errorMessage);
         },
       });
+      playMessageSentChime(loadNotificationPrefs(currentUser.uid).soundEnabled);
     } catch (err) {
       toast.error(formatAppError(err, 'Upload failed'));
     } finally {
@@ -283,20 +415,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const emitRecordingPulse = (active: boolean) => {
+    realtimeClient.send('typing:state', {
+      targetId: active ? peer.uid : null,
+      peerId: peer.uid,
+      activity: 'recording',
+    });
+    lastFirestoreTypingAtRef.current = active ? Date.now() : 0;
+    void sendTypingStateFirestore(currentUser.uid, peer.uid, active, 'recording');
+  };
+
   const startRecording = async () => {
     setAttachSheetOpen(false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (unmountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const rec = new MediaRecorder(stream);
+      recordingStreamRef.current = stream;
+      cancelledRecordingRef.current = false;
       recordedChunksRef.current = [];
       rec.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunksRef.current.push(e.data);
       };
       rec.onstop = async () => {
+        if (recordingHeartbeatRef.current) {
+          window.clearInterval(recordingHeartbeatRef.current);
+          recordingHeartbeatRef.current = null;
+        }
+        emitRecordingPulse(false);
         stream.getTracks().forEach((t) => t.stop());
+        if (recordingStreamRef.current === stream) {
+          recordingStreamRef.current = null;
+        }
+        if (recorderRef.current === rec) {
+          recorderRef.current = null;
+        }
+        if (cancelledRecordingRef.current || unmountedRef.current || recordedChunksRef.current.length === 0) {
+          recordedChunksRef.current = [];
+          return;
+        }
         const blob = new Blob(recordedChunksRef.current, {
           type: rec.mimeType || 'audio/webm',
         });
+        recordedChunksRef.current = [];
         const file = new File([blob], `voice-${Date.now()}.webm`, {
           type: blob.type || 'audio/webm',
         });
@@ -305,14 +469,126 @@ export const ChatView: React.FC<ChatViewProps> = ({
       rec.start();
       recorderRef.current = rec;
       setRecording(true);
+      emitRecordingPulse(true);
+      recordingHeartbeatRef.current = window.setInterval(() => {
+        emitRecordingPulse(true);
+      }, 2200);
     } catch {
       toast.error('Microphone unavailable');
     }
   };
 
   const stopRecording = () => {
-    recorderRef.current?.stop();
+    cancelledRecordingRef.current = false;
+    if (recordingHeartbeatRef.current) {
+      window.clearInterval(recordingHeartbeatRef.current);
+      recordingHeartbeatRef.current = null;
+    }
+    emitRecordingPulse(false);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
     setRecording(false);
+  };
+
+  const cancelRecording = () => {
+    cancelledRecordingRef.current = true;
+    recordedChunksRef.current = [];
+    if (recordingHeartbeatRef.current) {
+      window.clearInterval(recordingHeartbeatRef.current);
+      recordingHeartbeatRef.current = null;
+    }
+    emitRecordingPulse(false);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    if (recordingStreamRef.current) {
+      recordingStreamRef.current.getTracks().forEach((t) => t.stop());
+      recordingStreamRef.current = null;
+    }
+    setRecording(false);
+  };
+
+  const handleStartReply = (m: DecryptedMessage) => {
+    const snippet = m.attachment
+      ? m.attachment.mimeType.startsWith('audio/')
+        ? 'Voice message'
+        : m.attachment.mimeType.startsWith('image/')
+        ? 'Photo'
+        : m.attachment.fileName
+      : formatMessagePreviewText(m.text);
+    setEditingMsg(null);
+    setReplyingTo({
+      id: m.id,
+      senderName: m.senderId === currentUser.uid ? currentUser.displayName : peer.displayName,
+      snippet: snippet.slice(0, 140),
+    });
+    setActionMessageId(null);
+    composerRef.current?.focus();
+  };
+
+  const handleStartEdit = (m: DecryptedMessage) => {
+    setReplyingTo(null);
+    setEditingMsg(m);
+    setText(m.text);
+    setActionMessageId(null);
+    composerRef.current?.focus();
+  };
+
+  const handleTogglePin = async (m: DecryptedMessage) => {
+    setActionMessageId(null);
+    const isPinned = conversation?.pinnedMessageId === m.id;
+    const preview = m.attachment
+      ? m.attachment.fileName
+      : formatMessagePreviewText(m.text);
+    try {
+      await toggleConversationPin({
+        myUid: currentUser.uid,
+        peerUid: peer.uid,
+        messageId: isPinned ? null : m.id,
+        preview: isPinned ? undefined : preview,
+      });
+      toast.success(isPinned ? 'Message unpinned' : 'Message pinned to chat');
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to update pin'));
+    }
+  };
+
+  const handleToggleReaction = async (m: DecryptedMessage, emoji: string) => {
+    setActionMessageId(null);
+    try {
+      await toggleConversationMessageReaction(
+        m.conversationId || makeConversationId(currentUser.uid, peer.uid),
+        m.id,
+        currentUser.uid,
+        emoji,
+        m.reactions?.[currentUser.uid]
+      );
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to react'));
+    }
+  };
+
+  const handleDeleteMessage = async (m: DecryptedMessage) => {
+    setActionMessageId(null);
+    const convId = m.conversationId || makeConversationId(currentUser.uid, peer.uid);
+    const remaining = messages.filter((x) => x.id !== m.id);
+    const latestRemaining = remaining[remaining.length - 1];
+    const nextPreview = latestRemaining
+      ? latestRemaining.attachment
+        ? `[${latestRemaining.attachment.fileName}]`
+        : 'Encrypted message'
+      : 'Conversation cleared';
+    try {
+      await deleteConversationMessage(convId, m.id, nextPreview);
+      toast.success('Message deleted');
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to delete message'));
+    }
   };
 
   const handleShareLocation = () => {
@@ -350,6 +626,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const noKey = !myPrivateKey || !peer.publicKeyJwk;
+  const access = useMemo(
+    () =>
+      getConversationAccessState(
+        conversation,
+        currentUser.uid,
+        Boolean(currentUser.isGuest),
+        peer
+      ),
+    [conversation, currentUser.uid, currentUser.isGuest, peer]
+  );
+  const canCallPeer = !noKey && access.canCall;
+
+  const handleSendRequest = async () => {
+    setSendingRequest(true);
+    try {
+      await sendConversationRequest(currentUser, peer);
+      toast.success(`Message request sent to ${peer.displayName}`);
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to send message request'));
+    } finally {
+      setSendingRequest(false);
+    }
+  };
+
+  const handleRespondRequest = async (decision: 'accepted' | 'declined') => {
+    setRespondingRequest(true);
+    try {
+      await respondToConversationRequest(currentUser.uid, peer.uid, decision);
+      toast.success(
+        decision === 'accepted'
+          ? `${peer.displayName} is now a verified contact`
+          : 'Message request declined'
+      );
+    } catch (err) {
+      toast.error(formatAppError(err, 'Unable to update request'));
+    } finally {
+      setRespondingRequest(false);
+    }
+  };
 
   const groupedDates = useMemo(() => {
     let lastDay = '';
@@ -369,7 +684,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       className="relative flex-1 flex flex-col min-w-0 chat-surface h-full overflow-hidden"
       onDragOver={(e) => {
         e.preventDefault();
-        setDragActive(true);
+        if (access.canSendMessages) setDragActive(true);
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragActive(false);
@@ -377,6 +692,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onDrop={(e) => {
         e.preventDefault();
         setDragActive(false);
+        if (!access.canSendMessages) {
+          toast.info('Send a message request and wait for acceptance first.');
+          return;
+        }
         const files = Array.from(e.dataTransfer.files || []);
         for (const f of files) void sendFile(f);
       }}
@@ -385,35 +704,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <div className="chat-doodle-bg" />
 
       {/* Top WhatsApp Bar */}
-      <header className="relative z-20 px-2 sm:px-4 py-2.5 border-b border-border/80 bg-card/95 backdrop-blur-md flex items-center gap-2 text-foreground shrink-0 pt-safe">
+      <header className="relative z-20 w-full max-w-full min-w-0 px-2 sm:px-4 py-2 border-b border-border/80 bg-card/95 backdrop-blur-md flex items-center gap-1 sm:gap-2 text-foreground shrink-0 pt-safe">
         <Button
           size="icon"
           variant="ghost"
-          className="md:hidden h-10 w-10 rounded-full shrink-0"
+          className="md:hidden h-9 w-9 rounded-full shrink-0"
           onClick={onBack}
           aria-label="Back to chats"
         >
           <ArrowLeft className="w-5 h-5" />
         </Button>
 
-        <button
-          type="button"
-          onClick={onToggleInfoDrawer}
-          className="flex items-center gap-2.5 flex-1 min-w-0 text-left rounded-xl py-0.5 pr-2 hover:bg-secondary/50 transition-colors cursor-pointer"
-        >
-          <Avatar className="w-10 h-10 shrink-0">
-            {peer.avatarUrl && <AvatarImage src={peer.avatarUrl} alt={peer.displayName} />}
-            <AvatarFallback
-              className="text-white font-semibold"
-              style={{ backgroundColor: peer.accentColor }}
-            >
-              {peer.displayName.charAt(0).toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
+        <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0 rounded-xl py-1 pr-1.5 hover:bg-secondary/50 transition-colors">
+          <button
+            type="button"
+            onClick={onToggleInfoDrawer}
+            className="shrink-0 cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label={`View ${peer.displayName} contact info`}
+          >
+            <Avatar className="w-9 h-9 sm:w-10 sm:h-10">
+              {peer.avatarUrl && <AvatarImage src={peer.avatarUrl} alt={peer.displayName} />}
+              <AvatarFallback
+                className="text-white font-semibold"
+                style={{ backgroundColor: peer.accentColor }}
+              >
+                {peer.displayName.charAt(0).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          </button>
 
           <div className="min-w-0 flex-1">
-            <div className="font-semibold text-[15px] truncate flex items-center gap-1.5">
-              <span className="truncate">{peer.displayName}</span>
+            <div className="font-semibold text-[14.5px] sm:text-[15px] leading-tight flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={onToggleInfoDrawer}
+                className="truncate text-left cursor-pointer hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+              >
+                {peer.displayName}
+              </button>
               <VerifiedBadge
                 tier={peer.verifiedBadge}
                 perks={peer.badgePerks}
@@ -421,52 +749,73 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 interactive
               />
             </div>
-            <div className="text-xs text-muted-foreground flex items-center gap-1 truncate">
-              {isPeerTyping ? (
-                <span className="text-primary font-semibold">typing…</span>
+            <button
+              type="button"
+              onClick={onToggleInfoDrawer}
+              className="w-full text-[11.5px] sm:text-xs text-muted-foreground flex items-center gap-1 truncate mt-0.5 text-left cursor-pointer focus-visible:outline-none"
+            >
+              {effectiveActivity === 'recording' ? (
+                <span className="text-primary font-semibold flex items-center gap-1 truncate">
+                  <Mic className="w-3 h-3 animate-pulse shrink-0" />
+                  <span className="truncate">recording voice…</span>
+                </span>
+              ) : effectiveActivity === 'typing' ? (
+                <span className="text-primary font-semibold truncate">typing…</span>
               ) : (
                 <>
-                  <span>{isPeerOnline ? 'online' : 'last seen recently'}</span>
-                  <span>·</span>
-                  <Lock className="w-3 h-3 shrink-0" />
-                  <span>encrypted</span>
+                  <span className="truncate">{isPeerOnline ? 'online' : 'last seen recently'}</span>
+                  <span className="hidden sm:inline">·</span>
+                  <Lock className="hidden sm:inline w-3 h-3 shrink-0" />
+                  <span className="hidden sm:inline">encrypted</span>
                 </>
               )}
-            </div>
+            </button>
           </div>
-        </button>
+        </div>
 
-        <Button
-          size="icon"
-          variant="ghost"
-          className="h-10 w-10 rounded-full shrink-0"
-          disabled={noKey}
-          onClick={() => onStartCall('video')}
-          title="Video call"
-        >
-          <Video className="w-5 h-5" />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="h-10 w-10 rounded-full shrink-0"
-          disabled={noKey}
-          onClick={() => onStartCall('audio')}
-          title="Voice call"
-        >
-          <Phone className="w-5 h-5" />
-        </Button>
-
-        <div className="relative">
+        <div className="flex items-center gap-0.5 shrink-0">
           <Button
             size="icon"
-            variant={showInfoDrawer || menuOpen ? 'secondary' : 'ghost'}
-            className="h-10 w-10 rounded-full shrink-0"
-            onClick={() => setMenuOpen((v) => !v)}
-            title="Chat options"
+            variant="ghost"
+            className="h-9 w-9 sm:h-10 sm:w-10 rounded-full shrink-0"
+            disabled={!canCallPeer}
+            onClick={() => onStartCall('video')}
+            title={
+              access.canCall
+                ? 'Video call'
+                : 'Calls unlock after message request acceptance or 2 messages'
+            }
+            aria-label="Video call"
           >
-            <MoreVertical className="w-5 h-5" />
+            <Video className="w-5 h-5" />
           </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-9 w-9 sm:h-10 sm:w-10 rounded-full shrink-0"
+            disabled={!canCallPeer}
+            onClick={() => onStartCall('audio')}
+            title={
+              access.canCall
+                ? 'Voice call'
+                : 'Calls unlock after message request acceptance or 2 messages'
+            }
+            aria-label="Voice call"
+          >
+            <Phone className="w-5 h-5" />
+          </Button>
+
+          <div className="relative">
+            <Button
+              size="icon"
+              variant={showInfoDrawer || menuOpen ? 'secondary' : 'ghost'}
+              className="h-9 w-9 sm:h-10 sm:w-10 rounded-full shrink-0"
+              onClick={() => setMenuOpen((v) => !v)}
+              title="Chat options"
+              aria-label="Chat options"
+            >
+              <MoreVertical className="w-5 h-5" />
+            </Button>
           {menuOpen && (
             <div
               onMouseLeave={() => setMenuOpen(false)}
@@ -485,7 +834,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={noKey}
+                disabled={!canCallPeer}
                 onClick={() => {
                   setMenuOpen(false);
                   onStartCall('audio');
@@ -497,7 +846,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={noKey}
+                disabled={!canCallPeer}
                 onClick={() => {
                   setMenuOpen(false);
                   onStartCall('video');
@@ -509,8 +858,101 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
             </div>
           )}
+          </div>
         </div>
       </header>
+
+      {/* Telegram-style Pinned Message Bar */}
+      {conversation?.pinnedMessageId && (
+        <div className="relative z-20 px-3 sm:px-4 py-2 bg-card/92 backdrop-blur-md border-b border-border/70 flex items-center justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => scrollToMessage(conversation.pinnedMessageId!)}
+            className="min-w-0 flex-1 flex items-center gap-2.5 text-left hover:opacity-85 transition-opacity cursor-pointer"
+          >
+            <span className="w-7 h-7 rounded-lg bg-primary/15 text-primary grid place-items-center shrink-0">
+              <Pin className="w-3.5 h-3.5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-bold text-primary leading-tight">
+                Pinned Message
+              </div>
+              <div className="text-xs text-muted-foreground truncate">
+                <RichEmojiText
+                  text={conversation.pinnedPreview || 'Encrypted message'}
+                  linkify={false}
+                />
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void toggleConversationPin({
+                myUid: currentUser.uid,
+                peerUid: peer.uid,
+                messageId: null,
+              }).catch((err) => toast.error(formatAppError(err, 'Unable to unpin message')))
+            }
+            className="w-7 h-7 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0"
+            title="Unpin message"
+            aria-label="Unpin message"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {access.isUnverified && (
+        <div className="relative z-20 px-3 sm:px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/30 backdrop-blur-md flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-foreground">
+                Unverified Contact · Message Request
+              </div>
+              <p className="text-[11px] text-muted-foreground truncate">
+                {access.isPendingIncoming
+                  ? `${peer.displayName} wants to connect with you.`
+                  : access.isPendingOutgoing
+                  ? `Request sent · Waiting for ${peer.displayName} to accept.`
+                  : access.isDeclined
+                  ? 'Message request was declined.'
+                  : 'Verified automatically after request acceptance or 2 messages.'}
+              </p>
+            </div>
+          </div>
+          {access.isPendingIncoming && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                size="sm"
+                disabled={respondingRequest}
+                onClick={() => void handleRespondRequest('accepted')}
+                className="h-8 rounded-full bg-primary text-primary-foreground text-xs px-3.5"
+              >
+                {respondingRequest ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <UserCheck className="w-3.5 h-3.5 mr-1" /> Accept
+                  </>
+                )}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={respondingRequest}
+                onClick={() => void handleRespondRequest('declined')}
+                className="h-8 rounded-full text-xs px-3"
+              >
+                Decline
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {noKey && (
         <div className="relative z-10 m-3 p-3 rounded-2xl bg-card/95 border border-border text-muted-foreground text-xs flex items-start gap-2 shadow-sm">
@@ -550,6 +992,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {groupedDates.map(({ m, showDate, isContinuation }) => {
           const mine = m.senderId === currentUser.uid;
           const gifPayload = !m.decryptionError ? parseGifMessage(m.text) : null;
+          const reactionEntries = Object.entries(m.reactions || {});
+          const reactionCounts = reactionEntries.reduce<Record<string, { count: number; mine: boolean }>>(
+            (acc, [uid, emoji]) => {
+              if (!acc[emoji]) acc[emoji] = { count: 0, mine: false };
+              acc[emoji].count += 1;
+              if (uid === currentUser.uid) acc[emoji].mine = true;
+              return acc;
+            },
+            {}
+          );
+          const actionOpen = actionMessageId === m.id;
           return (
             <React.Fragment key={m.id}>
               {showDate && (
@@ -560,78 +1013,261 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
-              <div
-                className={`msg-enter flex ${mine ? 'justify-end' : 'justify-start'} ${
-                  isContinuation ? 'mt-0.5' : 'mt-2'
-                }`}
+              <SwipeableMessageRow
+                messageId={m.id}
+                mine={mine}
+                disabled={m.id.startsWith('pending_')}
+                highlighted={highlightedId === m.id}
+                onReply={() => handleStartReply(m)}
+                className={`group/msg msg-enter relative flex flex-col ${
+                  mine ? 'items-end' : 'items-start'
+                } ${isContinuation ? 'mt-0.5' : 'mt-2'}`}
               >
-                <div
-                  style={{
-                    background: mine ? 'var(--bubble-out)' : 'var(--bubble-in)',
-                    color: mine ? 'var(--bubble-out-foreground)' : 'var(--bubble-in-foreground)',
-                  }}
-                  className={`max-w-[85%] sm:max-w-[68%] ${
-                    gifPayload ? 'p-1.5' : 'px-3 py-2'
-                  } rounded-2xl text-[14.5px] leading-snug shadow-xs ${
-                    mine
-                      ? isContinuation
-                        ? ''
-                        : 'rounded-tr-sm'
-                      : isContinuation
-                      ? 'border border-border/40'
-                      : 'rounded-tl-sm border border-border/40'
-                  } ${m.decryptionError ? 'italic opacity-75' : ''}`}
-                >
-                  {gifPayload ? (
-                    <GifMessageBubble
-                      gif={gifPayload}
-                      onPreview={(url, title) => setLightbox({ url, fileName: title })}
-                    />
-                  ) : (
-                    m.text && <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                  )}
-
-                  {m.attachment && (
-                    <div className={m.text ? 'mt-2' : ''}>
-                      <AttachmentCard
-                        attachment={m.attachment}
-                        conversationId={m.conversationId}
-                        messageId={m.id}
-                        isOwnMessage={mine}
-                        senderName={mine ? currentUser.displayName : peer.displayName}
-                        aesKey={m.decryptionAesKey || conversationAesKey}
-                        keyTag={
-                          m.decryptionKeyTag ||
-                          `${currentUser.publicKeyJwk?.x || 'me'}:${peer.publicKeyJwk?.x || 'peer'}`
-                        }
-                        onCancelUpload={handleCancelUpload}
-                        onPreviewImage={(url, fileName) => setLightbox({ url, fileName })}
-                      />
-                    </div>
-                  )}
-
+                <div className={`flex items-end gap-1.5 max-w-[90%] sm:max-w-[74%] ${mine ? 'flex-row-reverse' : 'flex-row'}`}>
                   <div
-                    className={`text-[10.5px] ${
-                      gifPayload ? 'px-1.5 pt-1 pb-0.5' : 'mt-1'
-                    } opacity-75 flex items-center gap-1 tabular-nums ${
-                      mine ? 'justify-end' : ''
-                    }`}
+                    style={{
+                      background: mine ? 'var(--bubble-out)' : 'var(--bubble-in)',
+                      color: mine ? 'var(--bubble-out-foreground)' : 'var(--bubble-in-foreground)',
+                    }}
+                    className={`min-w-0 ${
+                      gifPayload ? 'p-1.5' : 'px-3 py-2'
+                    } rounded-2xl text-[14.5px] leading-snug shadow-xs ${
+                      mine
+                        ? isContinuation
+                          ? ''
+                          : 'rounded-tr-sm'
+                        : isContinuation
+                        ? 'border border-border/40'
+                        : 'rounded-tl-sm border border-border/40'
+                    } ${m.decryptionError ? 'italic opacity-75' : ''}`}
                   >
-                    <span>
-                      {new Date(m.createdAtMs).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                    {mine && <CheckCheck className="w-3.5 h-3.5 read-tick" />}
+                    {m.forwardedFrom && (
+                      <div className="mb-1 flex items-center gap-1 text-[11px] font-medium text-primary/90">
+                        <Forward className="w-3 h-3 shrink-0" />
+                        <span className="truncate">Forwarded from {m.forwardedFrom}</span>
+                      </div>
+                    )}
+
+                    {m.replyTo && (
+                      <button
+                        type="button"
+                        onClick={() => scrollToMessage(m.replyTo!.id)}
+                        className="w-full text-left mb-1.5 rounded-xl bg-black/8 dark:bg-white/10 border-l-[3px] border-primary px-2.5 py-1.5 text-xs hover:opacity-85 transition-opacity cursor-pointer"
+                      >
+                        <div className="font-semibold text-primary truncate text-[11px]">
+                          {m.replyTo.senderName}
+                        </div>
+                        <div className="truncate opacity-80">
+                          <RichEmojiText text={m.replyTo.snippet} linkify={false} />
+                        </div>
+                      </button>
+                    )}
+
+                    {gifPayload ? (
+                      <GifMessageBubble
+                        gif={gifPayload}
+                        onPreview={(url, title) => setLightbox({ url, fileName: title })}
+                      />
+                    ) : (
+                      m.text && (
+                        <div
+                          className={`whitespace-pre-wrap break-words ${
+                            isJumboEmojiOnly(m.text) ? 'py-0.5' : ''
+                          }`}
+                        >
+                          <RichEmojiText text={m.text} allowJumbo />
+                        </div>
+                      )
+                    )}
+
+                    {m.attachment && (
+                      <div className={m.text ? 'mt-2' : ''}>
+                        <AttachmentCard
+                          attachment={m.attachment}
+                          conversationId={m.conversationId}
+                          messageId={m.id}
+                          isOwnMessage={mine}
+                          senderName={mine ? currentUser.displayName : peer.displayName}
+                          aesKey={m.decryptionAesKey || conversationAesKey}
+                          keyTag={
+                            m.decryptionKeyTag ||
+                            `${currentUser.publicKeyJwk?.x || 'me'}:${peer.publicKeyJwk?.x || 'peer'}`
+                          }
+                          onCancelUpload={handleCancelUpload}
+                          onPreviewImage={(url, fileName) => setLightbox({ url, fileName })}
+                        />
+                      </div>
+                    )}
+
+                    <div
+                      className={`text-[10.5px] ${
+                        gifPayload ? 'px-1.5 pt-1 pb-0.5' : 'mt-1'
+                      } opacity-75 flex items-center gap-1 tabular-nums ${
+                        mine ? 'justify-end' : ''
+                      }`}
+                    >
+                      {m.editedAtMs && <span className="italic">edited</span>}
+                      <span>
+                        {new Date(m.createdAtMs).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                      {mine && <CheckCheck className="w-3.5 h-3.5 read-tick" />}
+                    </div>
                   </div>
+
+                  {!m.id.startsWith('pending_') && (
+                    <button
+                      type="button"
+                      onClick={() => setActionMessageId(actionOpen ? null : m.id)}
+                      className={`w-7 h-7 rounded-full bg-card/90 border border-border/70 shadow-xs grid place-items-center text-muted-foreground hover:text-foreground shrink-0 cursor-pointer transition-opacity ${
+                        actionOpen ? 'opacity-100' : 'opacity-65 md:opacity-0 md:group-hover/msg:opacity-100 focus:opacity-100'
+                      }`}
+                      title="React, reply, edit, forward, or pin"
+                      aria-label="Message actions"
+                    >
+                      <SmilePlus className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-              </div>
+
+                {actionOpen && (
+                  <div
+                    className={`mt-1 z-20 flex flex-wrap items-center gap-1 rounded-2xl bg-popover border border-border px-2 py-1.5 shadow-xl sheet-enter`}
+                  >
+                    {QUICK_REACTIONS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => void handleToggleReaction(m, em)}
+                        className="w-7 h-7 rounded-full hover:bg-secondary grid place-items-center active:scale-90 transition-transform cursor-pointer"
+                      >
+                        <IosEmojiImg emoji={em} className="w-4 h-4" />
+                      </button>
+                    ))}
+                    <span className="h-4 w-px bg-border mx-0.5" />
+                    <button
+                      type="button"
+                      onClick={() => handleStartReply(m)}
+                      className="h-7 px-2 rounded-lg hover:bg-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <Reply className="w-3.5 h-3.5 text-primary" />
+                      <span>Reply</span>
+                    </button>
+                    {mine && m.text && !gifPayload && !m.decryptionError && !m.attachment && (
+                      <button
+                        type="button"
+                        onClick={() => handleStartEdit(m)}
+                        className="h-7 px-2 rounded-lg hover:bg-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-primary" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                    {m.text && !m.decryptionError && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionMessageId(null);
+                          setForwardMsg(m);
+                        }}
+                        className="h-7 px-2 rounded-lg hover:bg-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Forward className="w-3.5 h-3.5 text-primary" />
+                        <span>Forward</span>
+                      </button>
+                    )}
+                    {!m.decryptionError && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePin(m)}
+                        className="h-7 px-2 rounded-lg hover:bg-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        {conversation?.pinnedMessageId === m.id ? (
+                          <>
+                            <PinOff className="w-3.5 h-3.5 text-primary" />
+                            <span>Unpin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pin className="w-3.5 h-3.5 text-primary" />
+                            <span>Pin</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {m.text && !gifPayload && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(m.text);
+                          setActionMessageId(null);
+                          toast.success('Copied message');
+                        }}
+                        className="h-7 px-2 rounded-lg hover:bg-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </button>
+                    )}
+                    {mine && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(m)}
+                        className="h-7 px-2 rounded-lg hover:bg-destructive/10 text-destructive text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {Object.keys(reactionCounts).length > 0 && (
+                  <div className={`flex flex-wrap gap-1 mt-1 ${mine ? 'justify-end' : 'justify-start'}`}>
+                    {Object.entries(reactionCounts).map(([emoji, info]) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => void handleToggleReaction(m, emoji)}
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] border shadow-xs cursor-pointer transition-transform active:scale-90 ${
+                          info.mine
+                            ? 'bg-primary/15 border-primary/40 text-foreground font-semibold'
+                            : 'bg-card border-border text-muted-foreground'
+                        }`}
+                      >
+                        <IosEmojiImg emoji={emoji} className="w-3.5 h-3.5" />
+                        {info.count > 1 && <span className="tabular-nums">{info.count}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </SwipeableMessageRow>
             </React.Fragment>
           );
         })}
 
-        {isPeerTyping && (
+        {effectiveActivity === 'recording' ? (
+          <div
+            className="msg-enter flex items-center gap-2.5 px-3.5 py-2.5 w-fit rounded-2xl rounded-tl-sm border border-primary/30 shadow-xs mt-2"
+            style={{ background: 'var(--bubble-in)' }}
+          >
+            <span className="w-6 h-6 rounded-full bg-destructive/15 text-destructive grid place-items-center shrink-0">
+              <Mic className="w-3.5 h-3.5 animate-pulse" />
+            </span>
+            <div className="flex items-center gap-[2.5px] h-4" aria-hidden="true">
+              {[45, 85, 60, 100, 70, 90, 50, 75].map((h, i) => (
+                <span
+                  key={i}
+                  className="w-[3px] rounded-full bg-primary voice-wave-bar"
+                  style={{ height: `${h}%`, animationDelay: `${i * 75}ms` }}
+                />
+              ))}
+            </div>
+            <span className="text-xs font-medium text-primary">Recording voice note…</span>
+          </div>
+        ) : effectiveActivity === 'typing' ? (
           <div
             className="flex items-center gap-1.5 px-3.5 py-2.5 w-fit rounded-2xl rounded-tl-sm border border-border/40 shadow-xs mt-2"
             style={{ background: 'var(--bubble-in)' }}
@@ -640,7 +1276,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <span className="typing-dot" />
             <span className="typing-dot" />
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Scroll to Bottom Button */}
@@ -659,7 +1295,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       <AnimatePresence>
         {emojiOpen && (
           <ExpressionTray
-            onSelectEmoji={(em) => handleType(`${text}${em}`)}
+            onSelectEmoji={(em) => composerRef.current?.insertEmoji(em)}
             onSelectGif={(gif: GifItem) => {
               setEmojiOpen(false);
               void sendDirectText(encodeGifMessage(gif));
@@ -761,156 +1397,265 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Pill Composer Bar (strict min-w-0 guarantees Voice/Send button never clips past right edge) */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send();
-        }}
-        className="relative z-20 w-full max-w-full min-w-0 px-2 sm:px-3 py-2 flex items-center gap-1.5 sm:gap-2 text-foreground shrink-0 pb-safe"
-      >
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*,video/*"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void sendFile(f);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={cameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void sendFile(f);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={audioInputRef}
-          type="file"
-          accept="audio/*"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void sendFile(f);
-            e.target.value = '';
-          }}
-        />
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            const files = Array.from(e.target.files || []);
-            for (const f of files) void sendFile(f);
-            e.target.value = '';
-          }}
-        />
-
-        {recording ? (
-          <div className="flex-1 min-w-0 flex items-center gap-3 px-4 h-11 sm:h-12 rounded-full bg-card border border-destructive/40 shadow-sm">
-            <span className="recording-dot shrink-0" />
-            <span className="text-sm font-medium flex-1 truncate">
-              Recording encrypted voice note…
-            </span>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              onClick={stopRecording}
-              className="h-9 w-9 rounded-full bg-destructive/15 text-destructive shrink-0 active:scale-90 transition-transform"
-              title="Stop & send voice note"
-            >
-              <Square className="w-4 h-4 fill-current" />
-            </Button>
+      {/* Reply / Edit Banner stacked cleanly above composer pill */}
+      {editingMsg ? (
+        <div className="relative z-20 mx-2 sm:mx-3 mb-1 rounded-2xl bg-card border border-primary/40 px-3 py-2 flex items-center justify-between gap-2 shadow-sm sheet-enter shrink-0">
+          <div className="min-w-0 flex-1 border-l-[3px] border-primary pl-2.5">
+            <div className="text-[11px] font-semibold text-primary flex items-center gap-1">
+              <Pencil className="w-3 h-3" />
+              <span>Editing message</span>
+            </div>
+            <div className="text-xs text-muted-foreground truncate">
+              <RichEmojiText text={editingMsg.text} linkify={false} />
+            </div>
           </div>
-        ) : (
-          <div className="flex-1 min-w-0 flex items-center gap-0.5 sm:gap-1 rounded-full bg-card border border-border/80 px-1.5 sm:px-2 h-11 sm:h-12 shadow-xs">
-            <button
-              type="button"
-              disabled={noKey}
-              onClick={() => {
-                setAttachSheetOpen(false);
-                setEmojiOpen((v) => !v);
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 active:scale-90 transition-all ${
-                emojiOpen ? 'text-primary bg-secondary' : 'text-muted-foreground'
-              }`}
-              title="Emoji & GIFs"
-            >
-              <Smile className="w-5 h-5" />
-            </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingMsg(null);
+              setText('');
+            }}
+            className="w-7 h-7 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0"
+            aria-label="Cancel edit"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : replyingTo ? (
+        <div className="relative z-20 mx-2 sm:mx-3 mb-1 rounded-2xl bg-card border border-border px-3 py-2 flex items-center justify-between gap-2 shadow-sm sheet-enter shrink-0">
+          <div className="min-w-0 flex-1 border-l-[3px] border-primary pl-2.5">
+            <div className="text-[11px] font-semibold text-primary truncate">
+              Replying to {replyingTo.senderName}
+            </div>
+            <div className="text-xs text-muted-foreground truncate">
+              <RichEmojiText text={replyingTo.snippet} linkify={false} />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReplyingTo(null)}
+            className="w-7 h-7 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0"
+            aria-label="Cancel reply"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : null}
 
-            <input
-              type="text"
-              value={text}
-              onChange={(e) => handleType(e.target.value)}
-              placeholder={noKey ? 'Syncing encryption key…' : 'Message'}
-              disabled={noKey}
-              className="flex-1 min-w-0 w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none px-1"
-            />
+      {/* Pill Composer Bar or Message Request Gate */}
+      {!access.canSendMessages ? (
+        <div className="relative z-20 w-full max-w-full min-w-0 px-3 py-3 border-t border-border/70 bg-card/95 backdrop-blur-md shrink-0 pb-safe">
+          <div className="max-w-xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5 rounded-2xl bg-secondary/70 border border-border px-4 py-3">
+            <div className="text-center sm:text-left min-w-0">
+              <p className="text-xs font-semibold text-foreground">
+                {access.isPendingOutgoing && !access.isDeclined
+                  ? `Request sent to ${peer.displayName}`
+                  : currentUser.isGuest
+                  ? 'Guest accounts require message request acceptance'
+                  : access.peerHasBadge
+                  ? `${peer.displayName} has a verified badge`
+                  : 'Message request required'}
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {access.isPendingOutgoing && !access.isDeclined
+                  ? 'Messages and calls unlock once they accept your request.'
+                  : access.isDeclined
+                  ? 'Your previous request was declined. You can send a new request.'
+                  : 'Send a message request to start chatting or calling once accepted.'}
+              </p>
+            </div>
+            {(!access.isPendingOutgoing || access.isDeclined) && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={sendingRequest || noKey}
+                onClick={() => void handleSendRequest()}
+                className="h-9 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground shrink-0 px-4"
+              >
+                {sendingRequest ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                Send Message Request
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send();
+          }}
+          className="relative z-20 w-full max-w-full min-w-0 px-2 sm:px-3 py-2 flex items-center gap-1.5 sm:gap-2 text-foreground shrink-0 pb-safe"
+        >
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void sendFile(f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void sendFile(f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void sendFile(f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files || []);
+              for (const f of files) void sendFile(f);
+              e.target.value = '';
+            }}
+          />
 
-            <button
-              type="button"
-              disabled={noKey}
-              onClick={() => {
-                setEmojiOpen(false);
-                setAttachSheetOpen((v) => !v);
-              }}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 active:scale-90 transition-all ${
-                attachSheetOpen ? 'text-primary bg-secondary' : 'text-muted-foreground'
-              }`}
-              title="Attachments"
-            >
-              <Paperclip className="w-5 h-5" />
-            </button>
-
-            {!text.trim() && (
+          {recording ? (
+            <div className="flex-1 min-w-0 flex items-center gap-2 sm:gap-3 px-3 sm:px-4 h-11 sm:h-12 rounded-full bg-card border border-destructive/40 shadow-sm">
+              <span className="recording-dot shrink-0" />
+              <div className="flex items-center gap-[2.5px] h-4 shrink-0" aria-hidden="true">
+                {[45, 90, 60, 100, 75, 50].map((h, i) => (
+                  <span
+                    key={i}
+                    className="w-[3px] rounded-full bg-destructive voice-wave-bar"
+                    style={{ height: `${h}%`, animationDelay: `${i * 75}ms` }}
+                  />
+                ))}
+              </div>
+              <span className="text-xs sm:text-sm font-medium flex-1 truncate">
+                Recording voice note…
+              </span>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                onClick={cancelRecording}
+                className="h-8 w-8 sm:h-9 sm:w-9 rounded-full hover:bg-secondary text-muted-foreground shrink-0 active:scale-90 transition-transform"
+                title="Discard voice note"
+                aria-label="Discard voice note"
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                onClick={stopRecording}
+                className="h-8 w-8 sm:h-9 sm:w-9 rounded-full bg-destructive/15 text-destructive shrink-0 active:scale-90 transition-transform"
+                title="Stop & send voice note"
+                aria-label="Stop & send voice note"
+              >
+                <Square className="w-4 h-4 fill-current" />
+              </Button>
+            </div>
+          ) : (
+            <div className="flex-1 min-w-0 flex items-center gap-0.5 sm:gap-1 rounded-full bg-card border border-border/80 px-1.5 sm:px-2 min-h-[44px] sm:min-h-[48px] shadow-xs">
               <button
                 type="button"
                 disabled={noKey}
-                onClick={() => cameraInputRef.current?.click()}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0 active:scale-90 transition-all"
-                title="Camera"
+                onClick={() => {
+                  setAttachSheetOpen(false);
+                  setEmojiOpen((v) => !v);
+                }}
+                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 active:scale-90 transition-all ${
+                  emojiOpen ? 'text-primary bg-secondary' : 'text-muted-foreground'
+                }`}
+                title="Emoji & GIFs"
               >
-                <Camera className="w-5 h-5" />
+                <Smile className="w-5 h-5" />
               </button>
-            )}
-          </div>
-        )}
 
-        {text.trim() ? (
-          <Button
-            type="submit"
-            size="icon"
-            className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 active:scale-90 transition-transform shadow-md shrink-0"
-            disabled={noKey || sending}
-            aria-label="Send message"
-          >
-            <Send className="w-4 h-4" />
-          </Button>
-        ) : !recording ? (
-          <Button
-            type="button"
-            size="icon"
-            disabled={noKey}
-            onClick={() => void startRecording()}
-            title="Record voice note"
-            aria-label="Record voice note"
-            className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 active:scale-90 transition-transform shadow-md shrink-0"
-          >
-            <Mic className="w-5 h-5" />
-          </Button>
-        ) : null}
-      </form>
+              <RichEmojiComposer
+                ref={composerRef}
+                value={text}
+                onChange={handleType}
+                onSubmit={() => void send()}
+                onPasteFile={(file) => void sendFile(file)}
+                onPasteGifUrl={(gif) => void sendDirectText(encodeGifMessage(gif))}
+                placeholder={noKey ? 'Syncing encryption key…' : 'Message'}
+                disabled={noKey}
+              />
+
+              <button
+                type="button"
+                disabled={noKey}
+                onClick={() => {
+                  setEmojiOpen(false);
+                  setAttachSheetOpen((v) => !v);
+                }}
+                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center cursor-pointer shrink-0 active:scale-90 transition-all ${
+                  attachSheetOpen ? 'text-primary bg-secondary' : 'text-muted-foreground'
+                }`}
+                title="Attachments"
+              >
+                <Paperclip className="w-5 h-5" />
+              </button>
+
+              {!text.trim() && (
+                <button
+                  type="button"
+                  disabled={noKey}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-secondary grid place-items-center text-muted-foreground cursor-pointer shrink-0 active:scale-90 transition-all"
+                  title="Camera"
+                >
+                  <Camera className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {text.trim() ? (
+            <Button
+              type="submit"
+              size="icon"
+              className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 active:scale-90 transition-transform shadow-md shrink-0"
+              disabled={noKey || sending}
+              aria-label={editingMsg ? 'Save edited message' : 'Send message'}
+            >
+              {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+            </Button>
+          ) : !recording ? (
+            <Button
+              type="button"
+              size="icon"
+              disabled={noKey}
+              onClick={() => void startRecording()}
+              title="Record voice note"
+              aria-label="Record voice note"
+              className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 active:scale-90 transition-transform shadow-md shrink-0"
+            >
+              <Mic className="w-5 h-5" />
+            </Button>
+          ) : null}
+        </form>
+      )}
 
       {/* Poll Dialog */}
       <Dialog open={pollOpen} onOpenChange={setPollOpen}>
@@ -1030,6 +1775,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </div>
       )}
+      <ForwardMessageModal
+        open={Boolean(forwardMsg)}
+        onOpenChange={(open) => {
+          if (!open) setForwardMsg(null);
+        }}
+        sender={currentUser}
+        myPrivateKey={myPrivateKey}
+        contacts={contacts}
+        groups={groups}
+        messageText={forwardMsg?.text || ''}
+        forwardedFrom={
+          forwardMsg?.senderId === currentUser.uid
+            ? currentUser.displayName
+            : peer.displayName
+        }
+      />
     </div>
   );
 };

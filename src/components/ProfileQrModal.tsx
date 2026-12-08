@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
   Copy,
+  Loader2,
   QrCode,
   ScanLine,
   Share2,
@@ -12,6 +13,7 @@ import {
 import { toast } from 'sonner';
 import { UserPublicProfile } from '../types/chat';
 import { generateQrMatrix } from '../lib/qrCode';
+import { lookupUserByUidOrHandle } from '../lib/realtimeClient';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -36,6 +38,8 @@ export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({
   const [tab, setTab] = useState<'share' | 'scan'>('share');
   const [copied, setCopied] = useState(false);
   const [connectQuery, setConnectQuery] = useState('');
+  const [remoteMatch, setRemoteMatch] = useState<UserPublicProfile | null>(null);
+  const [searchingRemote, setSearchingRemote] = useState(false);
 
   const shareUrl = useMemo(() => {
     const origin =
@@ -53,21 +57,63 @@ export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({
 
   const matrix = useMemo(() => generateQrMatrix(qrPayload), [qrPayload]);
 
-  const matchedUsers = useMemo(() => {
-    const raw = connectQuery.trim().toLowerCase();
+  const cleanedQuery = useMemo(() => {
+    const raw = connectQuery.trim();
     const withoutUrl = raw.includes('?u=') ? raw.split('?u=').pop() || raw : raw;
-    const cleaned = decodeURIComponent(withoutUrl).replace(/^@/, '').replace(/^airhub:/, '').trim();
+    try {
+      return decodeURIComponent(withoutUrl).replace(/^airhub:/i, '').trim();
+    } catch {
+      return withoutUrl.replace(/^airhub:/i, '').trim();
+    }
+  }, [connectQuery]);
+
+  useEffect(() => {
+    if (!open || tab !== 'scan' || cleanedQuery.length < 2) {
+      setRemoteMatch(null);
+      setSearchingRemote(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingRemote(true);
+    const timer = window.setTimeout(() => {
+      void lookupUserByUidOrHandle(cleanedQuery)
+        .then((found) => {
+          if (!cancelled) {
+            setRemoteMatch(found && found.uid !== currentUser.uid ? found : null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteMatch(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingRemote(false);
+        });
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, tab, cleanedQuery, currentUser.uid]);
+
+  const matchedUsers = useMemo(() => {
+    const cleaned = cleanedQuery.replace(/^@/, '').toLowerCase();
     if (!cleaned) return [];
-    return allUsers
-      .filter((u) => u.uid !== currentUser.uid)
-      .filter(
-        (u) =>
-          u.handle.replace(/^@/, '').toLowerCase().includes(cleaned) ||
-          u.displayName.toLowerCase().includes(cleaned) ||
-          u.uid.toLowerCase().includes(cleaned)
-      )
-      .slice(0, 6);
-  }, [connectQuery, allUsers, currentUser.uid]);
+    const byUid = new Map<string, UserPublicProfile>();
+    for (const u of allUsers) {
+      if (u.uid === currentUser.uid) continue;
+      if (
+        u.handle.replace(/^@/, '').toLowerCase().includes(cleaned) ||
+        u.displayName.toLowerCase().includes(cleaned) ||
+        u.uid.toLowerCase().includes(cleaned)
+      ) {
+        byUid.set(u.uid, u);
+      }
+    }
+    if (remoteMatch && remoteMatch.uid !== currentUser.uid) {
+      byUid.set(remoteMatch.uid, remoteMatch);
+    }
+    return Array.from(byUid.values()).slice(0, 6);
+  }, [cleanedQuery, allUsers, remoteMatch, currentUser.uid]);
 
   const handleCopy = async () => {
     try {
@@ -233,11 +279,16 @@ export const ProfileQrModal: React.FC<ProfileQrModalProps> = ({
             <div className="space-y-1.5 max-h-60 overflow-y-auto scrollbar-thin">
               {connectQuery.trim().length === 0 ? (
                 <p className="text-center text-xs text-muted-foreground py-8">
-                  Enter someone&apos;s handle, name, or shared profile link to open a direct E2EE chat.
+                  Enter someone&apos;s @handle, UID, or shared profile link to start a chat or send a request.
                 </p>
+              ) : searchingRemote && matchedUsers.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground py-8">
+                  <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                  <span>Looking up account…</span>
+                </div>
               ) : matchedUsers.length === 0 ? (
                 <p className="text-center text-xs text-muted-foreground py-8">
-                  No matching directory account found.
+                  No account found for that handle or UID.
                 </p>
               ) : (
                 matchedUsers.map((u) => (

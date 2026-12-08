@@ -20,6 +20,7 @@ import {
 } from '../types/chat';
 import { makeConversationId } from '../lib/firebase';
 import { formatMessagePreviewText } from '../lib/gifLibrary';
+import { RichEmojiText } from './RichEmojiText';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 
@@ -31,6 +32,7 @@ interface ChatListProps {
   groups: GroupDoc[];
   onlineAccounts: string[];
   typingByAccount: Record<string, string | null>;
+  activityByAccount?: Record<string, 'idle' | 'typing' | 'recording'>;
   unreadByPeer: Record<string, number>;
   unreadByGroup?: Record<string, number>;
   blockedUids: string[];
@@ -43,7 +45,7 @@ interface ChatListProps {
   onOpenDirectory?: () => void;
 }
 
-type FilterChip = 'all' | 'unread' | 'groups' | 'verified';
+type FilterChip = 'all' | 'unread' | 'direct' | 'groups' | 'verified';
 
 function formatRowTime(ms: number): string {
   if (!ms) return '';
@@ -68,6 +70,7 @@ export const ChatList: React.FC<ChatListProps> = ({
   groups,
   onlineAccounts,
   typingByAccount,
+  activityByAccount = {},
   unreadByPeer,
   unreadByGroup = {},
   blockedUids,
@@ -141,22 +144,31 @@ export const ChatList: React.FC<ChatListProps> = ({
           peer.createdAt?.toMillis?.() ||
           0;
         const isOnline = onlineAccounts.includes(peer.uid);
-        const isTyping = typingByAccount[peer.uid] === me.uid;
+        const activity =
+          activityByAccount[peer.uid] && activityByAccount[peer.uid] !== 'idle'
+            ? activityByAccount[peer.uid]
+            : typingByAccount[peer.uid] === me.uid
+            ? 'typing'
+            : 'idle';
+        const isTyping = activity !== 'idle';
         const unread = unreadByPeer[peer.uid] || 0;
         const pinned = pinnedIds.includes(peer.uid);
         return {
           convId,
+          conv,
           peer,
           lastMsg,
           activityMs,
           isOnline,
           isTyping,
+          activity,
           unread,
           pinned,
           hasConversation: Boolean(conv || lastMsg),
         };
       })
       .filter((row) => {
+        if (!row.hasConversation) return false;
         if (filterChip === 'groups') return false;
         if (filterChip === 'unread' && row.unread === 0) return false;
         if (
@@ -174,7 +186,6 @@ export const ChatList: React.FC<ChatListProps> = ({
       })
       .sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        if (a.hasConversation !== b.hasConversation) return a.hasConversation ? -1 : 1;
         if (b.activityMs !== a.activityMs) return b.activityMs - a.activityMs;
         return a.peer.displayName.localeCompare(b.peer.displayName);
       });
@@ -185,6 +196,7 @@ export const ChatList: React.FC<ChatListProps> = ({
     me.uid,
     onlineAccounts,
     typingByAccount,
+    activityByAccount,
     unreadByPeer,
     blockedUids,
     pinnedIds,
@@ -197,6 +209,7 @@ export const ChatList: React.FC<ChatListProps> = ({
     return groups
       .filter((g) => g.memberIds.includes(me.uid))
       .filter((g) => {
+        if (filterChip === 'direct') return false;
         if (filterChip === 'unread' && (unreadByGroup[g.id] || 0) === 0) return false;
         if (filterChip === 'verified') return false;
         if (!q) return true;
@@ -257,6 +270,7 @@ export const ChatList: React.FC<ChatListProps> = ({
                 id: 'unread',
                 label: totalUnreadChats > 0 ? `Unread ${totalUnreadChats}` : 'Unread',
               },
+              { id: 'direct', label: 'Direct' },
               { id: 'groups', label: 'Groups' },
               { id: 'verified', label: 'Verified' },
             ] as const
@@ -349,7 +363,12 @@ export const ChatList: React.FC<ChatListProps> = ({
                         ) : (
                           <Lock className="w-3 h-3 shrink-0" />
                         )}
-                        <span className="truncate">{g.lastMessagePreview || 'Encrypted room'}</span>
+                        <span className="truncate">
+                          <RichEmojiText
+                            text={g.lastMessagePreview || 'Encrypted room'}
+                            linkify={false}
+                          />
+                        </span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -389,11 +408,11 @@ export const ChatList: React.FC<ChatListProps> = ({
 
             {directRows.length === 0 ? (
               <div className="px-4 py-10 text-center space-y-2">
-                <p className="text-sm font-semibold text-foreground">No matching chats</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-sm font-semibold text-foreground">No chats yet</p>
+                <p className="text-xs text-muted-foreground leading-relaxed">
                   {filterChip !== 'all'
                     ? 'Try switching back to "All" or searching by name.'
-                    : 'Connect with verified people or search the global directory.'}
+                    : 'Only people you message or request appear here. Find someone using their UID or @handle.'}
                 </p>
                 {onOpenDirectory && filterChip === 'all' && !searchQuery && (
                   <button
@@ -401,36 +420,47 @@ export const ChatList: React.FC<ChatListProps> = ({
                     onClick={onOpenDirectory}
                     className="mt-1 text-xs font-semibold text-primary hover:underline cursor-pointer"
                   >
-                    Browse directory
+                    Find by UID or @handle
                   </button>
                 )}
               </div>
             ) : (
               directRows.map(
-                ({ peer, isOnline, isTyping, unread, lastMsg, activityMs, pinned }) => {
+                ({ conv, peer, isOnline, isTyping, activity, unread, lastMsg, activityMs, pinned }) => {
                   const selected = activePeerId === peer.uid && !activeGroupId;
                   const sentByMe = lastMsg?.senderId === me.uid;
                   const hasStatus = statusAuthorSet.has(peer.uid);
+                  const isUnverifiedPending =
+                    conv?.requestStatus === 'pending' &&
+                    (typeof conv.messageCount !== 'number' || conv.messageCount < 2);
+                  const isDeclined = conv?.requestStatus === 'declined';
                   const isVoice =
                     lastMsg?.attachment?.mimeType?.startsWith('audio/') ?? false;
                   const isPhoto =
                     lastMsg?.attachment?.mimeType?.startsWith('image/') ?? false;
 
-                  const subtitleText = isTyping
-                    ? 'typing…'
-                    : lastMsg
-                    ? lastMsg.attachment
-                      ? isVoice
-                        ? 'Voice message'
-                        : isPhoto
-                        ? 'Photo'
-                        : lastMsg.attachment.fileName
-                      : lastMsg.decryptionError
-                      ? 'Encrypted message'
-                      : formatMessagePreviewText(lastMsg.text)
-                    : peer.company
-                    ? `${peer.role ? `${peer.role} · ` : ''}${peer.company}`
-                    : peer.bio || peer.handle;
+                  const subtitleText =
+                    activity === 'recording'
+                      ? 'recording voice…'
+                      : isTyping
+                      ? 'typing…'
+                      : isDeclined
+                      ? 'Request declined · Unverified'
+                      : isUnverifiedPending
+                      ? conv?.recipientId === me.uid
+                        ? 'Message request · Unverified'
+                        : 'Request sent · Unverified'
+                      : lastMsg
+                      ? lastMsg.attachment
+                        ? isVoice
+                          ? 'Voice message'
+                          : isPhoto
+                          ? 'Photo'
+                          : lastMsg.attachment.fileName
+                        : lastMsg.decryptionError
+                        ? 'Encrypted message'
+                        : formatMessagePreviewText(lastMsg.text)
+                      : conv?.lastMessagePreview || peer.handle;
 
                   return (
                     <div
@@ -498,6 +528,9 @@ export const ChatList: React.FC<ChatListProps> = ({
                                 : 'text-muted-foreground'
                             }`}
                           >
+                            {activity === 'recording' && (
+                              <Mic className="w-3.5 h-3.5 text-primary animate-pulse shrink-0" />
+                            )}
                             {!isTyping && sentByMe && (
                               <CheckCheck className="w-3.5 h-3.5 read-tick shrink-0" />
                             )}
@@ -511,7 +544,9 @@ export const ChatList: React.FC<ChatListProps> = ({
                               lastMsg?.attachment &&
                               !isVoice &&
                               !isPhoto && <FileText className="w-3.5 h-3.5 shrink-0" />}
-                            <span className="truncate">{subtitleText}</span>
+                            <span className="truncate">
+                              <RichEmojiText text={subtitleText} linkify={false} />
+                            </span>
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">

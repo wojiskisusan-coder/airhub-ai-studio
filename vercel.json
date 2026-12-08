@@ -14,6 +14,24 @@
       ]
     },
     {
+      "source": "/sw-notifications.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
+        { "key": "Pragma", "value": "no-cache" },
+        { "key": "Expires", "value": "0" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/firebase-messaging-sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
+        { "key": "Pragma", "value": "no-cache" },
+        { "key": "Expires", "value": "0" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
       "source": "/registerSW.js",
       "headers": [
         { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" }
@@ -60,7 +78,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|src/assets/|sw\\.js|registerSW\\.js|manifest\\.webmanifest|version\\.json|workbox-[^/]+\\.js|icon\\.svg|apple-touch-icon\\.png|pwa-[^/]+\\.png).*)",
+      "source": "/((?!api/|assets/|src/assets/|sw\\.js|sw-notifications\\.js|firebase-messaging-sw\\.js|registerSW\\.js|manifest\\.webmanifest|version\\.json|workbox-[^/]+\\.js|icon\\.svg|favicon\\.ico|favicon-[^/]+\\.png|apple-touch-icon\\.png|pwa-[^/]+\\.png|app-icon-[^/]+\\.(?:svg|png)).*)",
       "destination": "/index.html"
     }
   ]
