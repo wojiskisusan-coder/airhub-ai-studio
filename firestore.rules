@@ -545,8 +545,6 @@ service cloud.firestore {
           ? conversationId == incoming().participantA + '__' + incoming().participantB
           : conversationId == incoming().participantB + '__' + incoming().participantA)
         && (request.auth.uid == incoming().participantA || request.auth.uid == incoming().participantB)
-        && exists(/databases/$(database)/documents/users/$(incoming().participantA))
-        && exists(/databases/$(database)/documents/users/$(incoming().participantB))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
