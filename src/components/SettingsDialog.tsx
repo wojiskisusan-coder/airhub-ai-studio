@@ -21,7 +21,6 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -109,7 +108,6 @@ import {
   DialogTrigger,
 } from './ui/dialog';
 import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
-import { AndroidApkPromptModal } from './AndroidApkPromptModal';
 import { VerticalReelTransition } from './ui/VerticalReelTransition';
 import { loadVrtPrefs, saveVrtPrefs, VrtPrefs } from '../lib/vrtPrefs';
 
@@ -1575,39 +1573,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             </div>
           </section>
 
-          {/* Android Companion App (AirHub Lite) */}
-          <section className="rounded-2xl bg-secondary/50 border border-border p-4 space-y-3">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-primary/15 text-primary grid place-items-center shrink-0 mt-0.5">
-                <Smartphone className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold flex items-center gap-1.5">
-                  <span>Android Companion App</span>
-                  <span className="rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold px-2 py-0.5">
-                    Live
-                  </span>
-                </div>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  AirHub Lite (<code className="font-mono">com.relayline.airhub.lite</code>) · Always-on high-priority FCM push alerts, Doze mode bypass, and sync.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] font-mono text-muted-foreground">
-                airhub-lite-debug.apk
-              </span>
-              <a
-                href="/airhub-lite-debug.apk"
-                download="airhub-lite-debug.apk"
-                className="inline-flex items-center gap-1.5 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold px-4 h-9 transition-colors shadow-sm cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download APK</span>
-              </a>
-            </div>
-          </section>
-
           <Button
             type="button"
             variant="outline"
@@ -1633,7 +1598,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           toast.success('Avatar ready — tap Save Profile Changes below');
         }}
       />
-      <AndroidApkPromptModal />
     </Dialog>
   );
 };

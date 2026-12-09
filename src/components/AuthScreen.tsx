@@ -9,7 +9,6 @@ import {
   LogOut,
   Mail,
   Plus,
-  Smartphone,
   Upload,
   User as UserIcon,
   UserPlus,
@@ -33,7 +32,6 @@ import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { VerifiedSealSvg } from './VerifiedBadge';
 import { AnimatedShieldLockIcon, AnimatedSparklesIcon } from './ui/AnimatedIcons';
 import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
-import { AndroidApkPromptModal } from './AndroidApkPromptModal';
 
 interface AuthScreenProps {
   firebaseUser: User | null;
@@ -404,16 +402,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <AnimatedShieldLockIcon className="w-3.5 h-3.5 text-primary shrink-0" active />
             <span>Live 2-hour encrypted Guest accounts can chat with real AirHub users</span>
           </p>
-          <div className="mt-3 flex justify-center">
-            <a
-              href="/airhub-lite-debug.apk"
-              download="airhub-lite-debug.apk"
-              className="inline-flex items-center gap-1.5 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold px-4 h-9 transition-colors shadow-sm cursor-pointer"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>Download Android APK (AirHub Lite)</span>
-            </a>
-          </div>
+
         </Card>
         </motion.div>
       </div>
@@ -736,7 +725,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }}
         onComplete={(nextUrl) => setAvatarUrl(nextUrl)}
       />
-      <AndroidApkPromptModal />
     </div>
   );
 };
