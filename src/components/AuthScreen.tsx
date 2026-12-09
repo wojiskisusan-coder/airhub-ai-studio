@@ -9,6 +9,7 @@ import {
   LogOut,
   Mail,
   Plus,
+  Smartphone,
   Upload,
   User as UserIcon,
   UserPlus,
@@ -29,7 +30,6 @@ import { Card } from './ui/card';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
-import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedSealSvg } from './VerifiedBadge';
 import { AnimatedShieldLockIcon, AnimatedSparklesIcon } from './ui/AnimatedIcons';
 import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
@@ -405,7 +405,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <span>Live 2-hour encrypted Guest accounts can chat with real AirHub users</span>
           </p>
           <div className="mt-3 flex justify-center">
-            <PWAInstallButton />
+            <a
+              href="/airhub-lite-debug.apk"
+              download="airhub-lite-debug.apk"
+              className="inline-flex items-center gap-1.5 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold px-4 h-9 transition-colors shadow-sm cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>Download Android APK (AirHub Lite)</span>
+            </a>
           </div>
         </Card>
         </motion.div>

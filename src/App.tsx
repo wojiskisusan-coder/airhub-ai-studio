@@ -25,6 +25,7 @@ import {
   Bell,
   MoreVertical,
   PhoneMissed,
+  Smartphone,
   UserCircle2,
   Users,
   X,
@@ -159,7 +160,6 @@ import { ChatList } from './components/ChatList';
 import { ChatView } from './components/ChatView';
 import { FriendsPanel } from './components/FriendsPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { VerifiedBadge, VerifiedSealSvg } from './components/VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './components/ui/avatar';
 import { Button } from './components/ui/button';
@@ -3840,7 +3840,14 @@ export default function App() {
                     </button>
                   )}
                   <div className="px-2 pt-1 mt-1 border-t border-border/60">
-                    <PWAInstallButton />
+                    <a
+                      href="/airhub-lite-debug.apk"
+                      download="airhub-lite-debug.apk"
+                      className="w-full h-9 px-3 rounded-xl text-xs font-semibold bg-primary text-primary-foreground flex items-center gap-2"
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      <span>Download Android APK</span>
+                    </a>
                   </div>
                 </div>
               )}

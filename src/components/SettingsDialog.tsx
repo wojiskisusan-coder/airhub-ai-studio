@@ -98,7 +98,6 @@ import {
   stopRingtonePreview,
   unlockAudioEngine,
 } from '../lib/ringtoneEngine';
-import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
@@ -1573,12 +1572,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 mr-1 ${checkingUpdates ? 'animate-spin' : ''}`} />
                 {checkingUpdates ? 'Checking…' : 'Check Now'}
               </Button>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">
-                Install AirHub to your home screen or desktop
-              </span>
-              <PWAInstallButton compact />
             </div>
           </section>
 

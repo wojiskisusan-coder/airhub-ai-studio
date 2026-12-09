@@ -22,7 +22,6 @@ import {
 import { AirHubThemeId, getAirHubTheme } from '../lib/chatThemes';
 import { keyFingerprint } from '../lib/e2ee';
 import { getAppBuildId } from '../lib/pwaUpdater';
-import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge, VerifiedSealSvg } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import {
@@ -31,6 +30,7 @@ import {
   AnimatedShieldLockIcon,
   AnimatedThemeOrbIcon,
 } from './ui/AnimatedIcons';
+import { Smartphone } from 'lucide-react';
 import { Button } from './ui/button';
 
 interface AccountHubViewProps {
@@ -403,7 +403,14 @@ export const AccountHubView: React.FC<AccountHubViewProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <PWAInstallButton compact />
+              <a
+                href="/airhub-lite-debug.apk"
+                download="airhub-lite-debug.apk"
+                className="inline-flex items-center gap-1.5 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold px-3.5 h-9 transition-colors shadow-sm cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Download APK</span>
+              </a>
               <Button
                 type="button"
                 variant="outline"
