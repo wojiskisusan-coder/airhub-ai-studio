@@ -93,22 +93,10 @@ export function getOrCreateDeviceTokenId(): string {
   }
 }
 
-function getPlatformLabel(): string {
+function getPlatformLabel(): 'android' | 'web' {
   if (typeof navigator === 'undefined') return 'web';
   const ua = navigator.userAgent || '';
-  const isStandalone =
-    window.matchMedia?.('(display-mode: standalone)').matches ||
-    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-  const os = /Android/i.test(ua)
-    ? 'android'
-    : /iPhone|iPad|iPod/i.test(ua)
-    ? 'ios'
-    : /Windows/i.test(ua)
-    ? 'windows'
-    : /Mac/i.test(ua)
-    ? 'macos'
-    : 'linux';
-  return `${os}-${isStandalone ? 'pwa' : 'browser'}`.slice(0, BLUEPRINT_LIMITS.PLATFORM_MAX);
+  return /Android/i.test(ua) ? 'android' : 'web';
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {

@@ -103,13 +103,24 @@ function isAllowedRelayOrigin(origin: string): boolean {
   return false;
 }
 
+app.use((_req, res, next) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "frame-ancestors 'self' https://air-hub-chats.vercel.app https://*.vercel.app https://aistudio.google.com https://*.aistudio.google.com https://*.scf.usercontent.goog;"
+  );
+  next();
+});
+
 app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
   if (origin && isAllowedRelayOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-chunk-index');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, x-chunk-index, x-file-name'
+    );
   }
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -118,7 +129,11 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
+app.use(
+  '/api/avatars/raw',
+  express.raw({ type: ['image/*', 'video/*', 'application/octet-stream'], limit: '105mb' })
+);
 app.use('/api/attachments/:id/chunk-bin', express.raw({ type: 'application/octet-stream', limit: '25mb' }));
 
 // Never allow browsers or proxies to cache Service Worker scripts, manifest, or build metadata
@@ -433,21 +448,31 @@ app.post('/api/account-suspension-email', async (req, res) => {
   }
 });
 
-// Upload custom avatar / group photo (returns URL stored on Firestore profile or group)
-app.post('/api/avatars', (req, res) => {
+// Upload custom avatar / group photo or animated video (up to 100 MB raw or 15 MB base64)
+app.post('/api/avatars', async (req, res) => {
+  const authResult = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!authResult.user) {
+    res.status(authResult.status).json({ error: authResult.error || 'Unauthorized' });
+    return;
+  }
+
   const { dataBase64, mimeType, fileName } = req.body as {
     dataBase64?: string;
     mimeType?: string;
     fileName?: string;
   };
-  if (!dataBase64 || !mimeType || !mimeType.startsWith('image/')) {
-    res.status(400).json({ error: 'Valid image file is required' });
+  if (
+    !dataBase64 ||
+    !mimeType ||
+    (!mimeType.startsWith('image/') && !mimeType.startsWith('video/'))
+  ) {
+    res.status(400).json({ error: 'Valid image or video file is required' });
     return;
   }
 
   const buffer = Buffer.from(dataBase64, 'base64');
-  if (buffer.byteLength > 5 * 1024 * 1024) {
-    res.status(400).json({ error: 'Avatar must be under 5 MB' });
+  if (buffer.byteLength === 0 || buffer.byteLength > 100 * 1024 * 1024) {
+    res.status(400).json({ error: 'Avatar must be under 100 MB' });
     return;
   }
 
@@ -457,7 +482,50 @@ app.post('/api/avatars', (req, res) => {
   fileRegistry.set(fileId, {
     filePath,
     mimeType,
-    fileName: fileName || 'avatar.png',
+    fileName: (fileName || (mimeType.startsWith('video/') ? 'avatar.webm' : 'avatar.png')).slice(
+      0,
+      120
+    ),
+  });
+
+  res.status(201).json({ avatarUrl: `/api/uploads/${fileId}` });
+});
+
+app.post('/api/avatars/raw', async (req, res) => {
+  const authResult = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!authResult.user) {
+    res.status(authResult.status).json({ error: authResult.error || 'Unauthorized' });
+    return;
+  }
+
+  const mimeType = String(req.headers['content-type'] || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (
+    !Buffer.isBuffer(req.body) ||
+    req.body.byteLength === 0 ||
+    (!mimeType.startsWith('image/') && !mimeType.startsWith('video/'))
+  ) {
+    res.status(400).json({ error: 'Valid image or video binary body is required' });
+    return;
+  }
+  if (req.body.byteLength > 100 * 1024 * 1024) {
+    res.status(400).json({ error: 'Avatar must be under 100 MB' });
+    return;
+  }
+
+  const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : '';
+  const fileId = `avatar_${crypto.randomUUID()}`;
+  const filePath = path.join(UPLOADS_DIR, fileId);
+  fs.writeFileSync(filePath, req.body);
+  fileRegistry.set(fileId, {
+    filePath,
+    mimeType,
+    fileName: (rawName || (mimeType.startsWith('video/') ? 'avatar.webm' : 'avatar.png')).slice(
+      0,
+      120
+    ),
   });
 
   res.status(201).json({ avatarUrl: `/api/uploads/${fileId}` });

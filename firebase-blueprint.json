@@ -281,6 +281,21 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "authorId", "authorName", "text", "bgColor", "isPublic", "expiresAtMs", "createdAt"]
+    },
+    "AvatarMedia": {
+      "title": "AvatarMedia",
+      "description": "Metadata for an animated video avatar stored cleanly in Firestore chunks for cross-device playback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "minLength": 5, "maxLength": 64 },
+        "totalBytes": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "posterDataUrl": { "type": "string", "maxLength": 100000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "mimeType", "totalBytes", "chunkCount", "createdAt"]
     }
   },
   "firestore": {
@@ -335,6 +350,14 @@
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/StatusUpdate" },
       "description": "24-hour ephemeral Status updates displayed in the Updates tab."
+    },
+    "/avatarMedia/{mediaId}": {
+      "schema": { "$ref": "#/entities/AvatarMedia" },
+      "description": "Metadata for 5-second animated profile and group video avatars."
+    },
+    "/avatarMedia/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AttachmentChunk" },
+      "description": "Binary base64 chunks for animated profile and group video avatars."
     }
   }
 }

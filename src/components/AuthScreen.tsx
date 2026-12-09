@@ -32,6 +32,7 @@ import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedSealSvg } from './VerifiedBadge';
 import { AnimatedShieldLockIcon, AnimatedSparklesIcon } from './ui/AnimatedIcons';
+import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
 
 interface AuthScreenProps {
   firebaseUser: User | null;
@@ -88,7 +89,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [bio, setBio] = useState('');
   const [accentColor, setAccentColor] = useState('#10B981');
   const [avatarUrl, setAvatarUrl] = useState(firebaseUser?.photoURL || '');
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [editorFile, setEditorFile] = useState<File | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [authTab, setAuthTab] = useState<'guest' | 'email'>('guest');
   const [emailMode, setEmailMode] = useState<'signup' | 'signin'>('signup');
@@ -120,20 +122,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   }, [firebaseUser?.uid]);
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setError(null);
-    setUploadingAvatar(true);
-    try {
-      const url = await uploadCustomAvatar(file);
-      setAvatarUrl(url);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload photo');
-    } finally {
-      setUploadingAvatar(false);
-    }
+    setEditorFile(file);
+    setEditorOpen(true);
   };
 
   const addSkill = () => {
@@ -523,11 +518,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   variant="outline"
                   size="sm"
                   className="h-10"
-                  disabled={uploadingAvatar}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{uploadingAvatar ? 'Uploading…' : 'Upload Photo'}</span>
+                  <span>Photo / 5s Video</span>
                 </Button>
                 {avatarUrl && (
                   <button
@@ -541,7 +535,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,video/*"
                   onChange={handleAvatarUpload}
                   className="hidden"
                 />
@@ -722,6 +716,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </form>
       </Card>
       </motion.div>
+
+      <AvatarMediaEditorModal
+        open={editorOpen}
+        file={editorFile}
+        title="Crop Photo or 5s Video Avatar"
+        defaultMask="circle"
+        onOpenChange={(next) => {
+          setEditorOpen(next);
+          if (!next) setEditorFile(null);
+        }}
+        onComplete={(nextUrl) => setAvatarUrl(nextUrl)}
+      />
     </div>
   );
 };

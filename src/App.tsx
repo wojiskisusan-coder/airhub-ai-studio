@@ -849,13 +849,13 @@ export default function App() {
     };
   }, [authReady, firebaseUser?.uid]);
 
-  // Handle ?u=handle, ?chat=uid, ?group=id, ?section=calls, ?callId=...&action=answer|decline deep links
+  // Handle ?u=handle, ?chatId=id, ?chat=uid, ?group=id, ?section=calls, ?callId=...(&action=answer|decline) deep links
   useEffect(() => {
     if (deepLinkHandledRef.current || !ownProfile) return;
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const target = params.get('u');
-    const chatParam = params.get('chat');
+    const chatParam = params.get('chatId') || params.get('chat');
     const groupParam = params.get('group');
     const sectionParam = params.get('section');
     const callIdParam = params.get('callId');
@@ -866,7 +866,7 @@ export default function App() {
       return;
     }
 
-    if (callIdParam && (actionParam === 'answer' || actionParam === 'decline')) {
+    if (callIdParam) {
       deepLinkHandledRef.current = true;
       window.history.replaceState({}, '', window.location.pathname);
       void clearNotificationsByTag(`airhub-call-${callIdParam}`);
@@ -875,9 +875,40 @@ export default function App() {
         stopOutgoingRingback();
         void declineCallById(callIdParam, ownProfile.uid).catch(() => {});
         setActiveSection('calls');
-      } else {
-        void handleRequestCallAccept(callIdParam);
+        return;
       }
+      if (actionParam === 'answer') {
+        void handleRequestCallAccept(callIdParam);
+        return;
+      }
+
+      // Launched straight into call from Android TWA or notification tap
+      setSelectedPeerId('');
+      setSelectedGroupId('');
+      setActiveSection('calls');
+      void (async () => {
+        try {
+          const snap = await getDocFromServer(doc(db, 'calls', callIdParam)).catch(() =>
+            getDoc(doc(db, 'calls', callIdParam))
+          );
+          if (!snap.exists()) {
+            toast.info('This call invitation is no longer available');
+            return;
+          }
+          const callDoc = snap.data() as CallSessionDoc;
+          setParticipantCalls((prev) => {
+            const byId = new Map<string, CallSessionDoc>();
+            for (const c of prev) byId.set(c.id, c);
+            byId.set(callDoc.id, callDoc);
+            return Array.from(byId.values());
+          });
+          if (callDoc.status === 'ended' || isCallSessionExpired(callDoc)) {
+            toast.info('This call has already ended');
+          }
+        } catch {
+          // Listener state will still hydrate if available
+        }
+      })();
       return;
     }
 
@@ -903,8 +934,22 @@ export default function App() {
 
     if (chatParam) {
       deepLinkHandledRef.current = true;
-      setSelectedGroupId('');
-      setSelectedPeerId(chatParam);
+      const isKnownGroup =
+        chatParam.startsWith('grp_') ||
+        joinedGroups.some((g) => g.id === chatParam) ||
+        publicCommunities.some((g) => g.id === chatParam);
+      if (isKnownGroup) {
+        setSelectedPeerId('');
+        setSelectedGroupId(chatParam);
+      } else if (chatParam.includes('__')) {
+        const parts = chatParam.split('__').filter(Boolean);
+        const peerUid = parts.find((uid) => uid !== ownProfile.uid) || parts[0] || chatParam;
+        setSelectedGroupId('');
+        setSelectedPeerId(peerUid);
+      } else {
+        setSelectedGroupId('');
+        setSelectedPeerId(chatParam);
+      }
       setActiveSection('chats');
       window.history.replaceState({}, '', window.location.pathname);
       return;
@@ -924,7 +969,7 @@ export default function App() {
       setActiveSection('chats');
       window.history.replaceState({}, '', window.location.pathname);
     }
-  }, [ownProfile, profiles]);
+  }, [ownProfile, profiles, joinedGroups, publicCommunities]);
 
   // 4A. Attach per-conversation encrypted 1:1 message listeners
   const conversationIdsKey = useMemo(
@@ -4134,6 +4179,7 @@ export default function App() {
                 myPrivateKey={myPrivateKey}
                 chatTheme={activeChatTheme}
                 allUsers={mergedProfiles}
+                onlineAccounts={onlineAccounts}
                 contacts={contacts}
                 groups={allGroups}
                 typingNames={activeGroupTypingNames}

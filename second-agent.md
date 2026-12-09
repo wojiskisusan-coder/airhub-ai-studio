@@ -1,30 +1,27 @@
 # If you are the first agent, read this after switching
 
 ## Handoff Summary
-- **Current State**: Completed all requested UX/infrastructure upgrades plus converted **Guest Mode** from an offline local demo into a **real live Firebase Auth + Firestore user signup** so guests can message, send chat requests, join public communities, and talk to real AirHub users. Added Email/Password sign-up & sign-in, fixed the `/users` directory `limit(50)` query bug (which previously failed `PERMISSION_DENIED` for non-admin users/guests), and hydrated missing conversation/call peers via `fetchUsersByIds`. Security rules (`firestore.rules`) are updated and deployed live.
-- **Repository Readiness**: This repository (`Airhub-Backup`) is ready to be connected to Vercel for production deployment at `air-hub-chats.vercel.app` (`air-hub-chat.vercel.app` is also supported in relay CORS defaults).
+- **Current State**: Completed all requested **Android TWA / High-Priority FCM Push / Iframe CSP**, **Profile & Group Zoom/Crop + 5-Second Animated Video Avatars (up to 100 MB)**, and **Reusable `VerticalReelTransition` (VRT)** status animation updates. Firestore security rules (`firestore.rules`) and `firebase-blueprint.json` were updated for `avatarMedia` chunks, linted with ESLint (0 errors), and deployed live via `DeployRules`.
+- **Repository Readiness**: This repository (`Airhub-Backup`) is ready to be connected to Vercel for production deployment at `air-hub-chats.vercel.app`.
 
 ## Completed Work in This Session
-1. **Live Firebase Guest Sign-Up & Email Account Auth (`firestore.rules`, `src/App.tsx`, `src/components/AuthScreen.tsx`)**:
-   - Removed the offline `createLocalGuestSession` demo fallback so guests actually sign up as real Firebase Auth + Firestore users (`users/{uid}` + `users/{uid}/private/settings`) and can communicate with real AirHub users.
-   - `handleGuestSignIn` tries `signInAnonymously(auth)` first and falls back automatically to `createUserWithEmailAndPassword` (`guest_<id>@guest.airhub.app`) if Anonymous Auth is disabled; if both providers are disabled in Firebase Console, `AuthScreen` renders an actionable setup error with a direct link to Firebase Auth Sign-in Providers (`https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/providers`).
-   - Added Email Sign-Up / Sign-In (`handleEmailAuth`) in `App.tsx` and tabbed `Guest Sign-Up` / `Email Account` UI in `AuthScreen.tsx`.
-   - Updated `isSignedIn()` in `firestore.rules` to accept `email_verified == true`, `anonymous`, and `password` sign-in providers (keeping `isSuperAdmin()` strictly locked to verified `mahmudnil48@gmail.com`) and deployed rules via `DeployRules`.
-   - Exempted fallback `@guest.airhub.app` guest accounts alongside `isAnonymous` from the 3-day phone verification suspension gate while allowing `handleUpgradeGuest` (`linkWithPopup`) to upgrade them to Google.
-2. **User Directory & Peer Hydration Fixes (`src/App.tsx`)**:
-   - Added `limit(50)` to `usersQuery` (matching `firestore.rules` line 411 `request.query.limit <= 50`), `publicGroupsQuery`, and `statusesQuery`, resolving `PERMISSION_DENIED` on `/users` for non-admin users and guests.
-   - Added `extraPeers` hydration (`fetchUsersByIds`) for any conversation or call peer UIDs outside the initial 50-user directory snapshot.
-3. **Previous Session Polish Preserved**:
-   - Outgoing chat bubble alignment (`SwipeableMessageRow.tsx`, `ChatView.tsx`, `GroupChatView.tsx`), all-time shimmer skeletons (`src/components/ui/Shimmer.tsx`), 15MB–100MB chunked encrypted attachments (`firestore.rules`, `src/lib/realtimeClient.ts`), Noto Animated WebP emojis (`src/lib/iosEmoji.ts`, `RichEmojiText.tsx`), and custom animated SVG icons (`src/components/ui/AnimatedIcons.tsx`).
+1. **Android TWA, High-Priority FCM Push & Iframe CSP (`vercel.json`, `public/.well-known/assetlinks.json`, `serverPush.ts`, `src/lib/fcmClient.ts`, `public/sw-notifications.js`, `src/App.tsx`, `server.ts`)**:
+   - **`serverPush.ts` & `src/lib/fcmClient.ts`**: Standardized `/users/{userId}/pushTokens/{tokenId}` `platform` to `"android" | "web"`. For `"android"` tokens, `sendViaFcmHttpV1` now dispatches **data-only** FCM messages (`android: { priority: "HIGH", ttl: "30s" }` with NO `notification` or `webpush` object) so Android's `FirebaseMessagingService` wakes devices in Doze mode. Payloads include `type` (`"incoming_call"` | `"new_message"` | `"call_ended"` | `"missed_call"`), `callId`, `callType`, `callerName`, `chatId`, and `targetUrl`. Also merged Firestore `/users/{uid}/pushTokens` via service account OAuth (`datastore` + `firebase.messaging` scopes) and allowed `'password'` `sign_in_provider` tokens in `verifyFirebaseIdToken`.
+   - **Deep-Link Launch (`src/App.tsx`)**: Handles `?callId=<id>` (with or without `action=answer|decline`, fetching `calls/{callId}` if not yet hydrated) and `?chatId=<id>` (plus `?chat=`, resolving peer UIDs, `uidA__uidB` conversation IDs, or group IDs) on initial app boot.
+   - **Digital Asset Links & Iframe CSP**: Created `public/.well-known/assetlinks.json` for package `com.relayline.airhub.lite` (with SHA-256 placeholder) and updated `vercel.json` (excluded `\\.well-known/` from SPA rewrites, added JSON `Content-Type` header on `/.well-known/assetlinks.json`, and added `Content-Security-Policy: frame-ancestors 'self' https://air-hub-chats.vercel.app https://*.vercel.app https://aistudio.google.com https://*.aistudio.google.com https://*.scf.usercontent.goog;` on `/(.*)` with NO `X-Frame-Options`). Matching CSP middleware was also added in `server.ts`.
 
-## Verification
-- `npx eslint firestore.rules`: Passed (0 errors).
-- `DeployRules` (`gen-lang-client-0843911933`): Deployed live.
-- `compile_applet`: Passed (clean Vite production bundle).
-- `lint_applet` (`npx tsc --noEmit`): Passed (0 TypeScript errors).
+2. **Profile & Group Zoom/Crop + 5-Second Animated Video Avatars (up to 100 MB) (`src/lib/avatarMedia.ts`, `src/components/AvatarMediaEditorModal.tsx`, `src/components/ui/avatar.tsx`, `firebase-blueprint.json`, `firestore.rules`, `server.ts`, `AuthScreen.tsx`, `SettingsDialog.tsx`, `GroupCreateModal.tsx`, `GroupInfoDrawer.tsx`)**:
+   - Built `AvatarMediaEditorModal`: interactive circular/square cropper with pointer pan and `1.0x–3.0x` zoom, plus video trimming up to **100 MB** capped to a max **5-second** loop (`startSec` + `loopLength`), play/pause preview, and live encoding progress.
+   - Added `/avatarMedia/{mediaId}` and `/avatarMedia/{mediaId}/chunks/{chunkId}` in `firestore.rules` & `firebase-blueprint.json`, plus authenticated `/api/avatars` and `/api/avatars/raw` (up to 100 MB images/videos) in `server.ts`. Video avatars encode to cropped 5s WebM/MP4 with embedded `#poster=...` static fallback frames.
+   - Upgraded `<AvatarImage>` in `src/components/ui/avatar.tsx` to resolve `airhub-avatar://` chunks cleanly with in-memory caching and render `<video autoPlay muted loop playsInline poster={...} />` everywhere avatars appear, with automatic static poster fallback on error.
 
-## Next Steps / Notes
-- **Firebase Console Auth Providers**: Ensure **Anonymous** and/or **Email/Password** are enabled at `https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/providers` so 1-tap Guest Sign-Up and Email Sign-Up work seamlessly in production.
-- **Authorized Domains**: Ensure `air-hub-chats.vercel.app` is listed under **Firebase Console → Authentication → Settings → Authorized domains** (`https://console.firebase.google.com/project/gen-lang-client-0843911933/authentication/settings`).
-- Keep `firebase-applet-config.json`, `vercel.json`, `metadata.json`, and `firestore.rules` database bindings untouched during future handoffs.
+3. **Reusable `VerticalReelTransition` (VRT) Status Component (`src/components/ui/VerticalReelTransition.tsx`, `src/lib/vrtPrefs.ts`, `ChatView.tsx`, `GroupChatView.tsx`, `SettingsDialog.tsx`, `App.tsx`)**:
+   - Built `VerticalReelTransition` strictly following the slot-machine whole-item vertical rolling spec: unified `[dot + text + badge]` rows sliding on a `flex-column` `translate3d(0, -Y, 0)` track inside an `overflow: hidden` viewport, `550ms` default (`450–650ms` configurable), `cubic-bezier(0.22, 1, 0.36, 1)` non-bouncing easing, subtle opacity transition, cloned boundary item for seamless looping without reset jumps, and `prefers-reduced-motion` compliance.
+   - Applied to 1:1 user header subtitle (`ChatView.tsx`) and Group/Community member presence header subtitle (`GroupChatView.tsx`, receiving `onlineAccounts` from `App.tsx`), while keeping real-time typing/recording states immediately visible.
+   - Added toggleable & adjustable **"Status Reel Animation (VRT)"** settings with a live interactive preview in `SettingsDialog.tsx`.
 
+## Next Steps / Notes for Deployment
+- **Important TWA Certificate Action**: Replace the placeholder all-zero SHA-256 fingerprint in `public/.well-known/assetlinks.json` (`00:00:...`) with the actual Play App Signing / release keystore SHA-256 fingerprint for `com.relayline.airhub.lite` so Chrome verifies the TWA cleanly without showing the URL bar.
+- **FCM Push Environment**: Ensure `FIREBASE_SERVICE_ACCOUNT_JSON` (and `VITE_FIREBASE_VAPID_KEY`) are set in the deployment environment for high-priority Android data-only FCM HTTP v1 push delivery.
+- **Firebase Console Reminder**: Keep `air-hub-chats.vercel.app` in Authorized Domains and keep **Anonymous** and **Email/Password** enabled in Sign-in Providers.
+- Keep `firebase-applet-config.json`, `metadata.json`, and existing `vercel.json` CSP/assetlinks/SPA rewrite configs intact during future handoffs.

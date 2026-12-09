@@ -197,7 +197,8 @@ async function getFcmOAuthToken(creds: ServiceAccountCreds): Promise<string | nu
     Buffer.from(
       JSON.stringify({
         iss: creds.client_email,
-        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        scope:
+          'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore',
         aud: creds.token_uri || 'https://oauth2.googleapis.com/token',
         iat: nowSec,
         exp: nowSec + 3600,
@@ -385,7 +386,12 @@ export async function verifyFirebaseIdToken(
   if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
     return { status: 401, error: 'Token auth_time invalid' };
   }
-  if (payload.firebase?.sign_in_provider !== 'anonymous' && payload.email && !payload.email_verified) {
+  if (
+    payload.firebase?.sign_in_provider !== 'anonymous' &&
+    payload.firebase?.sign_in_provider !== 'password' &&
+    payload.email &&
+    !payload.email_verified
+  ) {
     return { status: 403, error: 'Verified account email required' };
   }
 
@@ -579,6 +585,12 @@ export async function authorizePushDispatch(
   }
 }
 
+function normalizePlatform(raw?: string): 'android' | 'web' {
+  const val = (raw || '').trim().toLowerCase();
+  if (val === 'android' || val.startsWith('android')) return 'android';
+  return 'web';
+}
+
 export function registerPushDevice(
   uid: string,
   input: {
@@ -616,7 +628,7 @@ export function registerPushDevice(
     return { ok: false, error: 'At least one FCM token or Web Push subscription is required' };
   }
 
-  // Reassign physical browser endpoints/tokens cleanly if another account signed in on this browser
+  // Reassign physical browser endpoints/tokens cleanly if another account signed in on this device
   for (const [key, rec] of deviceRegistry.entries()) {
     if (rec.uid === uid) continue;
     const sameFcm = fcmToken && rec.fcmToken === fcmToken;
@@ -635,7 +647,7 @@ export function registerPushDevice(
     tokenType,
     fcmToken,
     webPushSubscription: webPushSub,
-    platform: (input.platform || 'web').slice(0, 64),
+    platform: normalizePlatform(input.platform),
     updatedAtMs: Date.now(),
   });
   flushDeviceRegistry();
@@ -659,13 +671,87 @@ export function getPushDevicesForUser(uid: string): StoredPushDeviceRecord[] {
   return out;
 }
 
+async function fetchFirestorePushDevicesForUser(
+  creds: ServiceAccountCreds,
+  uid: string
+): Promise<StoredPushDeviceRecord[]> {
+  const accessToken = await getFcmOAuthToken(creds);
+  if (!accessToken) return [];
+  const { projectId, firestoreDatabaseId } = loadFirebaseAppletConfig();
+  const targetProject = creds.project_id || projectId;
+  const listUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    targetProject
+  )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(
+    uid
+  )}/pushTokens?pageSize=30`;
+
+  try {
+    const res = await fetch(listUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as {
+      documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
+    };
+    const out: StoredPushDeviceRecord[] = [];
+    for (const docItem of body.documents || []) {
+      const fields = docItem.fields;
+      if (!fields) continue;
+      const docNameId = docItem.name ? docItem.name.split('/').pop() || '' : '';
+      const tokenId = readFirestoreString(fields.id) || docNameId;
+      const fcmToken = readFirestoreString(fields.fcmToken);
+      const endpoint = readFirestoreString(fields.webPushEndpoint);
+      const p256dh = readFirestoreString(fields.webPushP256dh);
+      const auth = readFirestoreString(fields.webPushAuth);
+      const platform = normalizePlatform(readFirestoreString(fields.platform));
+      const tokenTypeRaw = readFirestoreString(fields.tokenType);
+      const tokenType: StoredPushDeviceRecord['tokenType'] =
+        tokenTypeRaw === 'fcm' || tokenTypeRaw === 'webpush' || tokenTypeRaw === 'hybrid'
+          ? tokenTypeRaw
+          : fcmToken && endpoint
+          ? 'hybrid'
+          : fcmToken
+          ? 'fcm'
+          : 'webpush';
+
+      if (!tokenId || (!fcmToken && !(endpoint && p256dh && auth))) continue;
+
+      out.push({
+        uid,
+        tokenId,
+        tokenType,
+        fcmToken,
+        webPushSubscription:
+          endpoint && p256dh && auth
+            ? { endpoint, keys: { p256dh, auth } }
+            : undefined,
+        platform,
+        updatedAtMs: Date.now(),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function getAppOriginBaseUrl(): string {
+  const raw = (process.env.APP_URL || process.env.RELAY_BASE_URL || 'https://air-hub-chats.vercel.app')
+    .trim()
+    .replace(/\/+$/, '');
+  return raw || 'https://air-hub-chats.vercel.app';
+}
+
 function buildSanitizedPushData(callerUid: string, body: PushNotifyBody): Record<string, string> {
   const kind = body.kind || 'message';
   const eventType = body.eventType || (kind === 'call' ? 'call:ringing' : 'msg:new');
   const senderLabel = (body.senderDisplayName || 'AirHub Contact').slice(0, 64);
+  const appOrigin = getAppOriginBaseUrl();
 
   if (kind === 'call') {
     const isVideo = body.mode === 'video';
+    const callId = String(body.callId || '');
+    const chatId = body.groupId ? String(body.groupId) : callerUid;
     const isCancelledOrEnded =
       eventType === 'call:cancelled' ||
       eventType === 'call:ended' ||
@@ -681,19 +767,33 @@ function buildSanitizedPushData(callerUid: string, body: PushNotifyBody): Record
       eventType === 'call:missed'
         ? `Missed call from ${callerTitle}`
         : `${callerTitle} is calling you on AirHub`;
+    const type =
+      eventType === 'call:ringing'
+        ? 'incoming_call'
+        : eventType === 'call:missed'
+        ? 'missed_call'
+        : 'call_ended';
+    const relativeUrl = callId
+      ? `/?callId=${encodeURIComponent(callId)}`
+      : '/?section=calls';
 
     return {
+      type,
       kind: 'call',
       eventType,
-      eventId: String(body.eventId || `call:${body.callId || crypto.randomUUID()}`),
-      callId: String(body.callId || ''),
+      eventId: String(body.eventId || `call:${callId || crypto.randomUUID()}`),
+      callId,
+      callType: isVideo ? 'video' : 'audio',
+      callerName: callerTitle,
+      chatId,
       peerUid: callerUid,
       mode: isVideo ? 'video' : 'audio',
-      expiresAtMs: String(body.expiresAtMs || Date.now() + 45_000),
+      expiresAtMs: String(body.expiresAtMs || Date.now() + 30_000),
       title,
       body: messageBody,
       section: 'calls',
-      url: '/?section=calls',
+      url: relativeUrl,
+      targetUrl: `${appOrigin}${relativeUrl}`,
       sentAtMs: String(Date.now()),
     };
   }
@@ -702,18 +802,30 @@ function buildSanitizedPushData(callerUid: string, body: PushNotifyBody): Record
   const isGroup = kind === 'group-message';
   const groupName = (body.groupName || '').slice(0, 64);
   const title = isGroup && groupName ? `${senderLabel} · ${groupName}` : senderLabel;
+  const chatId = isGroup
+    ? String(body.groupId || '')
+    : String(body.conversationId || callerUid);
+  const relativeUrl =
+    isGroup && body.groupId
+      ? `/?group=${encodeURIComponent(body.groupId)}`
+      : `/?chatId=${encodeURIComponent(callerUid)}`;
+
   return {
+    type: 'new_message',
     kind,
     eventType: 'msg:new',
     eventId: String(body.eventId || `msg:${crypto.randomUUID()}`),
+    callId: '',
+    callType: '',
+    callerName: senderLabel,
+    chatId,
     peerUid: isGroup ? '' : callerUid,
     groupId: isGroup ? String(body.groupId || '') : '',
     title,
     body: isGroup ? 'New encrypted group message' : 'New encrypted message',
     section: 'chats',
-    url: isGroup && body.groupId
-      ? `/?group=${encodeURIComponent(body.groupId)}`
-      : `/?chat=${encodeURIComponent(callerUid)}`,
+    url: relativeUrl,
+    targetUrl: `${appOrigin}${relativeUrl}`,
     sentAtMs: String(Date.now()),
   };
 }
@@ -793,7 +905,8 @@ async function sendViaFcmHttpV1(
   fcmToken: string,
   data: Record<string, string>,
   isHighPriority: boolean,
-  ttlSeconds: number
+  ttlSeconds: number,
+  isAndroidPlatform: boolean
 ): Promise<'ok' | 'unregistered' | 'error'> {
   const accessToken = await getFcmOAuthToken(creds);
   if (!accessToken) return 'error';
@@ -804,14 +917,17 @@ async function sendViaFcmHttpV1(
     targetProject
   )}/messages:send`;
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      message: {
+  // Data-only message (no notification field) so Android FirebaseMessagingService wakes device even in Doze mode
+  const messagePayload: Record<string, unknown> = isAndroidPlatform
+    ? {
+        token: fcmToken,
+        data,
+        android: {
+          priority: 'HIGH',
+          ttl: data.kind === 'call' ? '30s' : `${ttlSeconds}s`,
+        },
+      }
+    : {
         token: fcmToken,
         data,
         android: {
@@ -827,7 +943,16 @@ async function sendViaFcmHttpV1(
             link: data.url || '/',
           },
         },
-      },
+      };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: messagePayload,
     }),
   });
 
@@ -886,7 +1011,7 @@ export async function dispatchPushToRecipients(
   const data = buildSanitizedPushData(callerUid, body);
   const isCallEvent = data.kind === 'call';
   const isHighPriority = isCallEvent;
-  const ttlSeconds = isCallEvent ? 45 : 86_400;
+  const ttlSeconds = isCallEvent ? 30 : 86_400;
   const fcmCreds = loadServiceAccountCreds();
 
   let sent = 0;
@@ -895,13 +1020,42 @@ export async function dispatchPushToRecipients(
   let registryDirty = false;
 
   for (const uid of recipientUids) {
-    const devices = getPushDevicesForUser(uid);
+    const mergedByTokenId = new Map<string, StoredPushDeviceRecord>();
+    for (const dev of getPushDevicesForUser(uid)) {
+      mergedByTokenId.set(dev.tokenId, dev);
+    }
+    if (fcmCreds) {
+      const firestoreDevices = await fetchFirestorePushDevicesForUser(fcmCreds, uid);
+      for (const fdev of firestoreDevices) {
+        if (!mergedByTokenId.has(fdev.tokenId)) {
+          mergedByTokenId.set(fdev.tokenId, fdev);
+        } else {
+          const existing = mergedByTokenId.get(fdev.tokenId)!;
+          mergedByTokenId.set(fdev.tokenId, {
+            ...existing,
+            platform: fdev.platform || existing.platform,
+            fcmToken: existing.fcmToken || fdev.fcmToken,
+            webPushSubscription: existing.webPushSubscription || fdev.webPushSubscription,
+          });
+        }
+      }
+    }
+
+    const devices = Array.from(mergedByTokenId.values());
     for (const dev of devices) {
       attemptedDevices += 1;
       let deliveredForDevice = false;
+      const isAndroidPlatform = normalizePlatform(dev.platform) === 'android';
 
       if (fcmCreds && dev.fcmToken) {
-        const res = await sendViaFcmHttpV1(fcmCreds, dev.fcmToken, data, isHighPriority, ttlSeconds);
+        const res = await sendViaFcmHttpV1(
+          fcmCreds,
+          dev.fcmToken,
+          data,
+          isHighPriority,
+          ttlSeconds,
+          isAndroidPlatform
+        );
         if (res === 'ok') {
           sent += 1;
           deliveredForDevice = true;

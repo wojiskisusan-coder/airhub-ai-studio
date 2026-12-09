@@ -5,6 +5,22 @@
   "outputDirectory": "dist",
   "headers": [
     {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'self' https://air-hub-chats.vercel.app https://*.vercel.app https://aistudio.google.com https://*.aistudio.google.com https://*.scf.usercontent.goog;"
+        }
+      ]
+    },
+    {
+      "source": "/.well-known/assetlinks.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300" }
+      ]
+    },
+    {
       "source": "/sw.js",
       "headers": [
         { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
@@ -78,7 +94,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|src/assets/|sw\\.js|sw-notifications\\.js|firebase-messaging-sw\\.js|registerSW\\.js|manifest\\.webmanifest|version\\.json|workbox-[^/]+\\.js|icon\\.svg|favicon\\.ico|favicon-[^/]+\\.png|apple-touch-icon\\.png|pwa-[^/]+\\.png|app-icon-[^/]+\\.(?:svg|png)).*)",
+      "source": "/((?!api/|assets/|src/assets/|\\.well-known/|sw\\.js|sw-notifications\\.js|firebase-messaging-sw\\.js|registerSW\\.js|manifest\\.webmanifest|version\\.json|workbox-[^/]+\\.js|icon\\.svg|favicon\\.ico|favicon-[^/]+\\.png|apple-touch-icon\\.png|pwa-[^/]+\\.png|app-icon-[^/]+\\.(?:svg|png)).*)",
       "destination": "/index.html"
     }
   ]

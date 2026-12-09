@@ -78,6 +78,8 @@ import {
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
 import { Input } from './ui/input';
+import { VerticalReelTransition, VrtStatusItem } from './ui/VerticalReelTransition';
+import { useVrtPrefs } from '../lib/vrtPrefs';
 
 interface GroupChatViewProps {
   currentUser: UserPublicProfile;
@@ -87,6 +89,7 @@ interface GroupChatViewProps {
   myPrivateKey?: CryptoKey | null;
   chatTheme: AirHubThemeId;
   allUsers: UserPublicProfile[];
+  onlineAccounts?: string[];
   contacts?: UserPublicProfile[];
   groups?: GroupDoc[];
   typingNames: string[];
@@ -125,6 +128,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   myPrivateKey = null,
   chatTheme,
   allUsers,
+  onlineAccounts = [],
   contacts = [],
   groups = [],
   typingNames,
@@ -198,6 +202,83 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     : typingNames[0]
     ? `${typingNames[0]} typing…`
     : null;
+  const vrtPrefs = useVrtPrefs(currentUser.uid);
+
+  const groupPresenceReelItems = useMemo<VrtStatusItem[]>(() => {
+    const onlineSet = new Set(onlineAccounts);
+    onlineSet.add(currentUser.uid);
+
+    const resolvedMembers = group.memberIds
+      .map((uid) => allUsers.find((u) => u.uid === uid))
+      .filter((u): u is UserPublicProfile => Boolean(u));
+
+    const onlineCount = resolvedMembers.filter((m) => onlineSet.has(m.uid)).length;
+    const summaryText = `${onlineCount} active · ${group.memberIds.length} member${
+      group.memberIds.length === 1 ? '' : 's'
+    }${group.category ? ` · ${group.category}` : ''}`;
+
+    const items: VrtStatusItem[] = [
+      {
+        id: `grp-summary-${group.id}`,
+        dotTone: onlineCount > 0 ? 'green' : 'slate',
+        text: summaryText,
+        badge: group.isPublic ? (
+          <Users className="w-3 h-3 text-primary shrink-0" />
+        ) : (
+          <AnimatedShieldLockIcon className="w-3 h-3 text-primary shrink-0" active />
+        ),
+      },
+    ];
+
+    const prioritized = [...resolvedMembers].sort((a, b) => {
+      const aOn = onlineSet.has(a.uid) ? 0 : 1;
+      const bOn = onlineSet.has(b.uid) ? 0 : 1;
+      if (aOn !== bOn) return aOn - bOn;
+      if (a.uid === currentUser.uid) return 1;
+      if (b.uid === currentUser.uid) return -1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+
+    for (const member of prioritized.slice(0, 14)) {
+      const isOnline = onlineSet.has(member.uid);
+      if (isOnline) {
+        if (member.availability === 'busy') {
+          items.push({
+            id: `mbr-${member.uid}`,
+            dotTone: 'red',
+            text: `Busy · ${member.displayName}`,
+          });
+        } else if (member.availability === 'in-call') {
+          items.push({
+            id: `mbr-${member.uid}`,
+            dotTone: 'amber',
+            text: `In a call · ${member.displayName}`,
+          });
+        } else if (member.availability === 'away') {
+          items.push({
+            id: `mbr-${member.uid}`,
+            dotTone: 'amber',
+            text: `Away · ${member.displayName}`,
+          });
+        } else {
+          items.push({
+            id: `mbr-${member.uid}`,
+            dotTone: 'green',
+            text: `Active · ${member.displayName}`,
+            textClassName: 'text-emerald-600 dark:text-emerald-400 font-medium',
+          });
+        }
+      } else {
+        items.push({
+          id: `mbr-${member.uid}`,
+          dotTone: 'red',
+          text: `${member.displayName} · Currently Offline`,
+        });
+      }
+    }
+
+    return items;
+  }, [group.id, group.memberIds, group.category, group.isPublic, allUsers, onlineAccounts, currentUser.uid]);
 
   const scrollToBottom = (smooth = true) => {
     scrollRef.current?.scrollTo({
@@ -732,20 +813,19 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
           <div className="min-w-0 flex-1">
             <div className="font-semibold text-[14.5px] sm:text-[15px] leading-tight truncate">{group.name}</div>
             <div className="text-[11.5px] sm:text-xs text-muted-foreground flex items-center gap-1.5 truncate mt-0.5">
-              {group.isPublic ? (
-                <Users className="w-3 h-3 text-primary shrink-0" />
+              {activeActivityLabel ? (
+                <span className="text-primary font-semibold truncate h-[18px] leading-[18px]">
+                  {activeActivityLabel}
+                </span>
               ) : (
-                <AnimatedShieldLockIcon className="w-3 h-3 text-primary shrink-0" active />
-              )}
-              <span className={activeActivityLabel ? 'text-primary font-semibold truncate' : 'truncate'}>
-                {activeActivityLabel ||
-                  `${group.memberIds.length} member${group.memberIds.length === 1 ? '' : 's'}`}
-              </span>
-              {group.category && (
-                <>
-                  <span className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline truncate">{group.category}</span>
-                </>
+                <VerticalReelTransition
+                  items={groupPresenceReelItems}
+                  itemHeightPx={18}
+                  durationMs={vrtPrefs.durationMs}
+                  intervalMs={vrtPrefs.intervalMs}
+                  opacityTransition={vrtPrefs.opacityFade}
+                  enabled={vrtPrefs.enabled}
+                />
               )}
             </div>
           </div>

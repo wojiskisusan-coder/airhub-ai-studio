@@ -10,6 +10,7 @@ import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
+import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
 
 interface GroupCreateModalProps {
   open: boolean;
@@ -37,25 +38,18 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
   const [isPublic, setIsPublic] = useState(true);
   const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [editorFile, setEditorFile] = useState<File | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setUploadingPhoto(true);
-    try {
-      const url = await uploadCustomAvatar(file);
-      setPhotoUrl(url);
-      toast.success('Group photo uploaded');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to upload photo');
-    } finally {
-      setUploadingPhoto(false);
-    }
+    setEditorFile(file);
+    setEditorOpen(true);
   };
 
   const toggleMember = (uid: string) => {
@@ -178,11 +172,10 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
                   size="sm"
                   variant="outline"
                   className="h-9"
-                  disabled={uploadingPhoto}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Upload className="w-3.5 h-3.5 mr-1" />
-                  {uploadingPhoto ? 'Uploading…' : 'Upload Photo'}
+                  Photo / 5s Video
                 </Button>
                 {photoUrl && (
                   <button
@@ -196,7 +189,7 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,video/*"
                   onChange={handlePhotoUpload}
                   className="hidden"
                 />
@@ -329,6 +322,21 @@ export const GroupCreateModal: React.FC<GroupCreateModalProps> = ({
           </Button>
         </form>
       </DialogContent>
+
+      <AvatarMediaEditorModal
+        open={editorOpen}
+        file={editorFile}
+        title="Crop Group Photo or 5s Video"
+        defaultMask="square"
+        onOpenChange={(next) => {
+          setEditorOpen(next);
+          if (!next) setEditorFile(null);
+        }}
+        onComplete={(url) => {
+          setPhotoUrl(url);
+          toast.success('Group avatar ready');
+        }}
+      />
     </Dialog>
   );
 };

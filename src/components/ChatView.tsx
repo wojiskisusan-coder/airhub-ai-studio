@@ -79,6 +79,8 @@ import {
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './ui/dialog';
 import { Input } from './ui/input';
+import { VerticalReelTransition, VrtStatusItem } from './ui/VerticalReelTransition';
+import { useVrtPrefs } from '../lib/vrtPrefs';
 
 interface ChatViewProps {
   currentUser: UserPublicProfile;
@@ -184,6 +186,71 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const effectiveActivity: 'idle' | 'typing' | 'recording' =
     peerActivity !== 'idle' ? peerActivity : isPeerTyping ? 'typing' : 'idle';
+  const vrtPrefs = useVrtPrefs(currentUser.uid);
+
+  const peerPresenceReelItems = useMemo<VrtStatusItem[]>(() => {
+    const items: VrtStatusItem[] = [];
+    if (isPeerOnline) {
+      items.push({
+        id: 'peer-active',
+        dotTone: 'green',
+        text: 'Active',
+        textClassName: 'text-emerald-600 dark:text-emerald-400 font-medium',
+      });
+    } else {
+      items.push({
+        id: 'peer-offline',
+        dotTone: 'red',
+        text: 'Currently Offline',
+        textClassName: 'text-muted-foreground',
+      });
+    }
+
+    if (peer.availability === 'busy') {
+      items.push({
+        id: 'peer-busy',
+        dotTone: 'red',
+        text: 'Busy',
+        textClassName: 'text-rose-500 dark:text-rose-400 font-medium',
+      });
+    } else if (peer.availability === 'in-call') {
+      items.push({
+        id: 'peer-in-call',
+        dotTone: 'amber',
+        text: 'In a call',
+        textClassName: 'text-amber-600 dark:text-amber-400 font-medium',
+      });
+    } else if (peer.availability === 'away') {
+      items.push({
+        id: 'peer-away',
+        dotTone: 'amber',
+        text: 'Away',
+        textClassName: 'text-amber-600 dark:text-amber-400 font-medium',
+      });
+    } else if (isPeerOnline) {
+      items.push({
+        id: 'peer-available',
+        dotTone: 'green',
+        text: 'Available to chat',
+      });
+    }
+
+    if (!isPeerOnline) {
+      items.push({
+        id: 'peer-last-seen',
+        dotTone: 'slate',
+        text: 'Last seen recently',
+      });
+    }
+
+    items.push({
+      id: 'peer-e2ee',
+      text: 'End-to-end encrypted',
+      badge: <AnimatedShieldLockIcon className="w-3 h-3 text-primary shrink-0" active />,
+    });
+
+    return items;
+  }, [isPeerOnline, peer.availability]);
 
   const scrollToBottom = (smooth = true) => {
     scrollRef.current?.scrollTo({
@@ -759,19 +826,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
               className="w-full text-[11.5px] sm:text-xs text-muted-foreground flex items-center gap-1 truncate mt-0.5 text-left cursor-pointer focus-visible:outline-none"
             >
               {effectiveActivity === 'recording' ? (
-                <span className="text-primary font-semibold flex items-center gap-1 truncate">
+                <span className="text-primary font-semibold flex items-center gap-1 truncate h-[18px]">
                   <Mic className="w-3 h-3 animate-pulse shrink-0" />
                   <span className="truncate">recording voice…</span>
                 </span>
               ) : effectiveActivity === 'typing' ? (
-                <span className="text-primary font-semibold truncate">typing…</span>
+                <span className="text-primary font-semibold truncate h-[18px] leading-[18px]">typing…</span>
               ) : (
-                <>
-                  <span className="truncate">{isPeerOnline ? 'online' : 'last seen recently'}</span>
-                  <span className="hidden sm:inline">·</span>
-                  <AnimatedShieldLockIcon className="hidden sm:inline w-3 h-3 shrink-0 text-primary" active />
-                  <span className="hidden sm:inline">encrypted</span>
-                </>
+                <VerticalReelTransition
+                  items={peerPresenceReelItems}
+                  itemHeightPx={18}
+                  durationMs={vrtPrefs.durationMs}
+                  intervalMs={vrtPrefs.intervalMs}
+                  opacityTransition={vrtPrefs.opacityFade}
+                  enabled={vrtPrefs.enabled}
+                />
               )}
             </button>
           </div>

@@ -53,6 +53,7 @@ import { VerifiedBadge } from './VerifiedBadge';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
+import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
 
 interface GroupInfoDrawerProps {
   group: GroupDoc;
@@ -97,7 +98,8 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
   const [activeTab, setActiveTab] = useState<DrawerTab>('overview');
   const [addingMembers, setAddingMembers] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [editorFile, setEditorFile] = useState<File | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
 
   // Admin details form state
   const [editName, setEditName] = useState(group.name);
@@ -221,20 +223,12 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
     [sharedAttachments]
   );
 
-  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setUploadingPhoto(true);
-    try {
-      const url = await uploadCustomAvatar(file);
-      await updateGroupProfileDoc(group, { photoUrl: url });
-      toast.success('Group photo updated');
-    } catch (err) {
-      toast.error(formatAppError(err, 'Unable to update photo'));
-    } finally {
-      setUploadingPhoto(false);
-    }
+    setEditorFile(file);
+    setEditorOpen(true);
   };
 
   const handleAddMember = async (uid: string) => {
@@ -462,17 +456,16 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
                   <>
                     <button
                       type="button"
-                      disabled={uploadingPhoto}
                       onClick={() => photoInputRef.current?.click()}
                       className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-primary text-primary-foreground shadow grid place-items-center cursor-pointer"
-                      title="Change group photo"
+                      title="Change group photo or 5s video avatar"
                     >
                       <Camera className="w-3.5 h-3.5" />
                     </button>
                     <input
                       ref={photoInputRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/*,video/*"
                       onChange={handlePhotoChange}
                       className="hidden"
                     />
@@ -1158,6 +1151,21 @@ export const GroupInfoDrawer: React.FC<GroupInfoDrawerProps> = ({
           </div>
         )}
       </div>
+
+      <AvatarMediaEditorModal
+        open={editorOpen}
+        file={editorFile}
+        title="Crop Group Photo or 5s Video"
+        defaultMask="square"
+        onOpenChange={(next) => {
+          setEditorOpen(next);
+          if (!next) setEditorFile(null);
+        }}
+        onComplete={async (url) => {
+          await updateGroupProfileDoc(group, { photoUrl: url });
+          toast.success('Group avatar updated');
+        }}
+      />
     </aside>
   );
 };

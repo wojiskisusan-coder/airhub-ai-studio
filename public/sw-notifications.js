@@ -113,6 +113,14 @@ function normalizePushPayload(raw) {
     ];
   }
 
+  const resolvedChatUrl = data.groupId
+    ? `/?group=${encodeURIComponent(data.groupId)}`
+    : data.peerUid
+    ? `/?chatId=${encodeURIComponent(data.peerUid)}`
+    : data.chatId
+    ? `/?chatId=${encodeURIComponent(data.chatId)}`
+    : '/';
+
   const normalizedData = {
     ...data,
     kind,
@@ -124,12 +132,8 @@ function normalizePushPayload(raw) {
     url:
       data.url ||
       (callId
-        ? `/?callId=${encodeURIComponent(callId)}&section=calls`
-        : data.groupId
-        ? `/?group=${encodeURIComponent(data.groupId)}`
-        : data.peerUid
-        ? `/?chat=${encodeURIComponent(data.peerUid)}`
-        : '/'),
+        ? `/?callId=${encodeURIComponent(callId)}`
+        : resolvedChatUrl),
   };
 
   return {

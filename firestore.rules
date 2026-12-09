@@ -226,6 +226,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAvatarMedia(data, mediaId) {
+      return data.keys().hasAll(['id', 'ownerId', 'mimeType', 'totalBytes', 'chunkCount', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'mimeType', 'totalBytes', 'chunkCount', 'posterDataUrl', 'createdAt'])
+        && data.id is string && data.id == mediaId && isValidId(data.id)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.mimeType is string && data.mimeType.size() >= 5 && data.mimeType.size() <= 64 && data.mimeType.matches('^video/.*')
+        && data.totalBytes is int && data.totalBytes >= 1 && data.totalBytes <= 104857600
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 250
+        && (!('posterDataUrl' in data) || (data.posterDataUrl is string && data.posterDataUrl.size() <= 100000))
+        && data.createdAt is timestamp;
+    }
+
     function isValidGroupPermissions(perms) {
       return perms is map
         && perms.keys().hasOnly(['sendMessages', 'sendMedia', 'addMembers', 'pinMessages'])
@@ -986,6 +998,50 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(statusId)
         && (existing().authorId == request.auth.uid || isSuperAdmin());
+    }
+
+    // Animated Video Avatars (up to 100 MB chunked storage for 5s looping profile & group avatars)
+    match /avatarMedia/{mediaId} {
+      allow get: if isSignedIn() && isValidId(mediaId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(mediaId)
+        && isValidAvatarMedia(incoming(), mediaId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(mediaId)
+        && (existing().ownerId == request.auth.uid || isSuperAdmin());
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn()
+          && isValidId(mediaId)
+          && isValidId(chunkId)
+          && exists(/databases/$(database)/documents/avatarMedia/$(mediaId));
+
+        allow list: if isSignedIn()
+          && isValidId(mediaId)
+          && exists(/databases/$(database)/documents/avatarMedia/$(mediaId))
+          && resource.data.messageId == mediaId;
+
+        allow create: if isSignedIn()
+          && isValidId(mediaId)
+          && isValidId(chunkId)
+          && isValidAttachmentChunk(incoming(), mediaId, chunkId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/avatarMedia/$(mediaId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(mediaId)
+          && isValidId(chunkId)
+          && (get(/databases/$(database)/documents/avatarMedia/$(mediaId)).data.ownerId == request.auth.uid || isSuperAdmin());
+      }
     }
   }
 }
