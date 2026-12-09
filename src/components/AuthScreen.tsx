@@ -33,6 +33,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedSealSvg } from './VerifiedBadge';
 import { AnimatedShieldLockIcon, AnimatedSparklesIcon } from './ui/AnimatedIcons';
 import { AvatarMediaEditorModal } from './AvatarMediaEditorModal';
+import { AndroidApkPromptModal } from './AndroidApkPromptModal';
 
 interface AuthScreenProps {
   firebaseUser: User | null;
@@ -728,6 +729,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }}
         onComplete={(nextUrl) => setAvatarUrl(nextUrl)}
       />
+      <AndroidApkPromptModal />
     </div>
   );
 };
