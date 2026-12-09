@@ -83,6 +83,8 @@ export default defineConfig(({ command }) => {
             /^\/favicon\.ico/,
             /^\/favicon-/,
             /^\/app-icon-/,
+            /\.apk$/i,
+            /^\/airhub-lite-debug\.apk/i,
           ],
           runtimeCaching: [
             {

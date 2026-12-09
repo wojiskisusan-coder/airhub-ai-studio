@@ -731,6 +731,23 @@ app.get('/api/uploads/:id', (req, res) => {
   res.sendFile(filePath);
 });
 
+// Explicit endpoint to serve the Android Companion App APK binary directly with correct headers
+app.get('/airhub-lite-debug.apk', (req, res) => {
+  const distApk = path.resolve(process.cwd(), 'dist', 'airhub-lite-debug.apk');
+  const publicApk = path.resolve(process.cwd(), 'public', 'airhub-lite-debug.apk');
+  const targetPath = fs.existsSync(distApk) ? distApk : fs.existsSync(publicApk) ? publicApk : null;
+
+  if (!targetPath) {
+    res.status(404).send('APK file not found');
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="airhub-lite-debug.apk"');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.sendFile(targetPath);
+});
+
 // WebSocket handler for presence, typing indicators, WebRTC multi-party signaling, and transfer progress sync
 wss.on('connection', (ws) => {
   const meta: ClientMeta = { ws };
