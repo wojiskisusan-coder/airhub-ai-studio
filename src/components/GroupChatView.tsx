@@ -5,6 +5,7 @@ import {
   Camera,
   Check,
   CheckCheck,
+  CheckSquare,
   ChevronDown,
   Clock,
   Copy,
@@ -57,7 +58,8 @@ import {
   toggleGroupPin,
 } from '../lib/realtimeClient';
 import { auth } from '../lib/firebase';
-import { AttachmentCard } from './AttachmentCard';
+import { AttachmentCard, formatBytes } from './AttachmentCard';
+import { DeleteMessagesConfirmDialog } from './DeleteMessagesConfirmDialog';
 import { ExpressionTray } from './ExpressionTray';
 import { ForwardMessageModal } from './ForwardMessageModal';
 import { GifMessageBubble } from './GifMessageBubble';
@@ -157,6 +159,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [slowModeRemaining, setSlowModeRemaining] = useState(0);
   const [actionMessageId, setActionMessageId] = useState<string | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchDeletedCount, setBatchDeletedCount] = useState(0);
 
   const [pollOpen, setPollOpen] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
@@ -507,17 +514,32 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       if (activeSlowModeSec > 0) setSlowModeRemaining(activeSlowModeSec);
       playMessageSentChime(loadNotificationPrefs(currentUser.uid).soundEnabled);
     } catch (err) {
-      toast.error(formatAppError(err, 'Upload failed'));
+      const msg = formatAppError(err, 'Upload failed');
+      if (msg === 'Transfer cancelled') {
+        toast.info('Upload cancelled & discarded');
+      } else {
+        toast.error(msg);
+      }
     } finally {
       if (activeAttachmentId) abortControllersRef.current.delete(activeAttachmentId);
     }
   };
 
-  const handleCancelUpload = (attachmentId: string) => {
+  const handleCancelUpload = async (attachmentId: string, message?: DecryptedGroupMessage) => {
     const controller = abortControllersRef.current.get(attachmentId);
     if (controller) {
       controller.abort();
       abortControllersRef.current.delete(attachmentId);
+      return;
+    }
+    if (message && message.senderId === currentUser.uid) {
+      onLocalAttachmentError(message.id, 'Transfer cancelled');
+      try {
+        await deleteGroupMessage(group.id, message.id);
+        toast.info('Attachment transfer discarded');
+      } catch (err) {
+        toast.error(formatAppError(err, 'Unable to discard attachment'));
+      }
     }
   };
 
@@ -696,10 +718,136 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         : `${latestRemaining.senderName.split(' ')[0]}: Encrypted message`
       : 'No messages yet';
     try {
+      onLocalAttachmentError(m.id, 'Transfer cancelled');
       await deleteGroupMessage(group.id, m.id, nextPreview);
       toast.success('Message deleted');
     } catch (err) {
       toast.error(formatAppError(err, 'Unable to delete message'));
+    }
+  };
+
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setConfirmDeleteOpen(false);
+    setBatchDeleting(false);
+    setBatchDeletedCount(0);
+  }, [group.id]);
+
+  const deletableMessages = useMemo(
+    () =>
+      messages.filter(
+        (m) =>
+          (m.senderId === currentUser.uid || canModerate) &&
+          !m.id.startsWith('pending_')
+      ),
+    [messages, currentUser.uid, canModerate]
+  );
+
+  const deletableFileMessages = useMemo(
+    () => deletableMessages.filter((m) => Boolean(m.attachment)),
+    [deletableMessages]
+  );
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const selectedMessages = useMemo(
+    () => deletableMessages.filter((m) => selectedSet.has(m.id)),
+    [deletableMessages, selectedSet]
+  );
+
+  const selectedAttachmentStats = useMemo(() => {
+    let count = 0;
+    let bytes = 0;
+    for (const m of selectedMessages) {
+      if (m.attachment) {
+        count += 1;
+        bytes += m.attachment.totalBytes || 0;
+      }
+    }
+    return { count, bytes };
+  }, [selectedMessages]);
+
+  const enterSelectionMode = (initialMessageId?: string) => {
+    setMenuOpen(false);
+    setActionMessageId(null);
+    setSelectionMode(true);
+    setSelectedIds(initialMessageId ? [initialMessageId] : []);
+  };
+
+  const exitSelectionMode = () => {
+    if (batchDeleting) return;
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setConfirmDeleteOpen(false);
+  };
+
+  const toggleSelectMessage = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleBatchDeleteConfirm = async () => {
+    if (selectedMessages.length === 0 || batchDeleting) return;
+    setBatchDeleting(true);
+    setBatchDeletedCount(0);
+    const targets = [...selectedMessages];
+    const targetIds = new Set(targets.map((m) => m.id));
+    const remaining = messages.filter((m) => !targetIds.has(m.id));
+    const latestRemaining = remaining[remaining.length - 1];
+    const nextPreview = latestRemaining
+      ? latestRemaining.attachment
+        ? `${latestRemaining.senderName.split(' ')[0]}: [${latestRemaining.attachment.fileName}]`
+        : `${latestRemaining.senderName.split(' ')[0]}: Encrypted message`
+      : 'No messages yet';
+
+    let failedCount = 0;
+    let completed = 0;
+
+    for (let i = 0; i < targets.length; i += 4) {
+      const batch = targets.slice(i, i + 4);
+      await Promise.all(
+        batch.map(async (m, batchIdx) => {
+          const isFinalItem = i + batchIdx === targets.length - 1;
+          if (m.attachment?.id) {
+            const ctrl = abortControllersRef.current.get(m.attachment.id);
+            if (ctrl) {
+              ctrl.abort();
+              abortControllersRef.current.delete(m.attachment.id);
+            }
+          }
+          onLocalAttachmentError(m.id, 'Transfer cancelled');
+          try {
+            await deleteGroupMessage(
+              group.id,
+              m.id,
+              isFinalItem ? nextPreview : undefined
+            );
+          } catch {
+            failedCount += 1;
+          } finally {
+            completed += 1;
+            setBatchDeletedCount(completed);
+          }
+        })
+      );
+    }
+
+    setBatchDeleting(false);
+    setConfirmDeleteOpen(false);
+    setSelectionMode(false);
+    setSelectedIds([]);
+
+    const deletedOk = targets.length - failedCount;
+    if (failedCount === 0) {
+      toast.success(
+        deletedOk === 1 ? 'Deleted 1 message' : `Deleted ${deletedOk} messages`
+      );
+    } else {
+      toast.error(
+        `Deleted ${deletedOk} of ${targets.length} messages (${failedCount} failed)`
+      );
     }
   };
 
@@ -906,11 +1054,84 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 <AnimatedVideoCamIcon className="w-4 h-4 text-primary" />
                 <span>Group video call</span>
               </button>
+              {isMember && (
+                <>
+                  <div className="my-1 border-t border-border/60" />
+                  <button
+                    type="button"
+                    disabled={deletableMessages.length === 0}
+                    onClick={() => enterSelectionMode()}
+                    className="w-full h-10 px-3 rounded-xl text-left text-xs font-medium hover:bg-destructive/10 text-destructive flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Delete messages</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
           </div>
         </div>
       </header>
+
+      {isMember && selectionMode && (
+        <div className="relative z-20 px-3 sm:px-4 py-2 bg-card/95 backdrop-blur-md border-b border-border flex flex-wrap items-center justify-between gap-2 shrink-0 sheet-enter">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-destructive/12 text-destructive px-2.5 py-1 text-xs font-semibold tabular-nums">
+              <Trash2 className="w-3.5 h-3.5" />
+              {selectedMessages.length} selected
+            </span>
+            {selectedAttachmentStats.count > 0 && (
+              <span className="text-[11px] text-muted-foreground font-mono tabular-nums truncate">
+                ({selectedAttachmentStats.count} file{selectedAttachmentStats.count === 1 ? '' : 's'} ·{' '}
+                {formatBytes(selectedAttachmentStats.bytes)})
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {deletableFileMessages.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setSelectedIds(deletableFileMessages.map((m) => m.id))}
+                className="h-7 rounded-full text-[11px] px-2.5"
+              >
+                <FileText className="w-3 h-3 mr-1" />
+                Files ({deletableFileMessages.length})
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setSelectedIds(
+                  selectedMessages.length === deletableMessages.length
+                    ? []
+                    : deletableMessages.map((m) => m.id)
+                )
+              }
+              className="h-7 rounded-full text-[11px] px-2.5"
+            >
+              {selectedMessages.length === deletableMessages.length
+                ? 'Clear all'
+                : canModerate
+                ? 'Select all'
+                : 'Select all mine'}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={exitSelectionMode}
+              className="h-7 rounded-full text-[11px] px-2.5"
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Telegram-style Pinned Message Bar */}
       {isMember && group.pinnedMessageId && (
@@ -1025,8 +1246,10 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 if (uid === currentUser.uid) acc[emoji].mine = true;
                 return acc;
               }, {});
-              const actionOpen = actionMessageId === m.id;
+              const actionOpen = !selectionMode && actionMessageId === m.id;
               const canDeleteThis = mine || canModerate;
+              const canSelectThis = canDeleteThis && !m.id.startsWith('pending_');
+              const isSelected = selectedSet.has(m.id);
 
               return (
                 <React.Fragment key={m.id}>
@@ -1041,18 +1264,52 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   <SwipeableMessageRow
                     messageId={m.id}
                     mine={mine}
-                    disabled={m.id.startsWith('pending_') || !canSendMessages}
+                    disabled={selectionMode || m.id.startsWith('pending_') || !canSendMessages}
                     highlighted={highlightedId === m.id}
                     onReply={() => handleStartReply(m)}
                     className={`group/msg msg-enter relative flex flex-col ${
                       mine ? 'items-end' : 'items-start'
-                    } ${isContinuation ? 'mt-0.5' : 'mt-2'}`}
+                    } ${isContinuation ? 'mt-0.5' : 'mt-2'} ${
+                      selectionMode
+                        ? canSelectThis
+                          ? 'cursor-pointer'
+                          : 'opacity-55'
+                        : ''
+                    }`}
                   >
                     <div
+                      onClick={
+                        selectionMode
+                          ? () => {
+                              if (canSelectThis) {
+                                toggleSelectMessage(m.id);
+                              } else {
+                                toast.info('Only senders or group admins can delete this message');
+                              }
+                            }
+                          : undefined
+                      }
                       className={`flex items-end gap-1.5 max-w-[90%] sm:max-w-[74%] ${
                         mine ? 'ml-auto flex-row-reverse' : 'mr-auto flex-row'
                       }`}
                     >
+                      {selectionMode && canSelectThis && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectMessage(m.id);
+                          }}
+                          aria-label={isSelected ? 'Deselect message' : 'Select message'}
+                          className={`w-5 h-5 mb-1 rounded-full border-2 grid place-items-center shrink-0 transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-destructive border-destructive text-white'
+                              : 'border-muted-foreground/50 bg-card/80 hover:border-destructive'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                        </button>
+                      )}
                       <div
                         style={{
                           background: mine ? 'var(--bubble-out)' : 'var(--bubble-in)',
@@ -1062,7 +1319,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         }}
                         className={`min-w-0 ${
                           gifPayload ? 'p-1.5' : 'px-3 py-2'
-                        } rounded-2xl text-[14.5px] leading-snug shadow-xs ${
+                        } rounded-2xl text-[14.5px] leading-snug shadow-xs transition-all ${
                           mine
                             ? isContinuation
                               ? ''
@@ -1070,7 +1327,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             : isContinuation
                             ? 'border border-border/40'
                             : 'rounded-tl-sm border border-border/40'
-                        } ${m.decryptionError ? 'italic opacity-75' : ''}`}
+                        } ${isSelected ? 'ring-2 ring-destructive ring-offset-1 ring-offset-background' : ''} ${
+                          m.decryptionError ? 'italic opacity-75' : ''
+                        } ${selectionMode ? 'pointer-events-none' : ''}`}
                       >
                         {!mine && !isContinuation && (
                           <div
@@ -1133,7 +1392,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                               aesKey={groupAesKey}
                               keyTag={`grp:${group.id}`}
                               collectionRoot="groups"
-                              onCancelUpload={handleCancelUpload}
+                              onCancelUpload={(attachmentId) => void handleCancelUpload(attachmentId, m)}
                               onPreviewImage={(url, fileName) => setLightbox({ url, fileName })}
                             />
                           </div>
@@ -1157,7 +1416,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         </div>
                       </div>
 
-                      {!m.id.startsWith('pending_') && (
+                      {!selectionMode && !m.id.startsWith('pending_') && (
                         <button
                           type="button"
                           onClick={() => setActionMessageId(actionOpen ? null : m.id)}
@@ -1261,14 +1520,24 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                           </button>
                         )}
                         {canDeleteThis && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMessage(m)}
-                            className="h-7 px-2 rounded-lg hover:bg-destructive/10 text-destructive text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => enterSelectionMode(m.id)}
+                              className="h-7 px-2 rounded-lg hover:bg-secondary text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckSquare className="w-3.5 h-3.5 text-primary" />
+                              <span>Select</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteMessage(m)}
+                              className="h-7 px-2 rounded-lg hover:bg-destructive/10 text-destructive text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </>
                         )}
                       </motion.div>
                     )}
@@ -1492,7 +1761,46 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
           ) : null}
 
-          {!canSendMessages ? (
+          {selectionMode ? (
+            <div className="relative z-20 mx-2 sm:mx-3 mb-2 rounded-2xl bg-card/95 backdrop-blur-xl border border-border px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 shadow-lg shrink-0 pb-safe sheet-enter">
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-semibold text-foreground truncate">
+                  {selectedMessages.length === 0
+                    ? 'Tap messages to select'
+                    : `${selectedMessages.length} message${selectedMessages.length === 1 ? '' : 's'} selected`}
+                </div>
+                <div className="text-[11px] text-muted-foreground truncate">
+                  {selectedAttachmentStats.count > 0
+                    ? `${selectedAttachmentStats.count} attached file${selectedAttachmentStats.count === 1 ? '' : 's'} (${formatBytes(selectedAttachmentStats.bytes)}) will also be removed`
+                    : canModerate
+                    ? 'Admin/owner mode: delete any selected group messages'
+                    : 'You can delete any messages you sent'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={exitSelectionMode}
+                  className="h-9 rounded-full px-3 text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={selectedMessages.length === 0}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="h-9 rounded-full px-4 text-xs font-semibold"
+                >
+                  <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                  Delete ({selectedMessages.length})
+                </Button>
+              </div>
+            </div>
+          ) : !canSendMessages ? (
             <div className="relative z-20 mx-2 sm:mx-3 mb-2 rounded-2xl bg-card/95 border border-border px-4 py-3 flex items-center justify-center gap-2 text-xs font-medium text-muted-foreground shrink-0 pb-safe">
               {isMuted ? (
                 <>
@@ -1781,6 +2089,16 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             ? currentUser.displayName
             : `${group.name} (${forwardMsg?.senderName || 'Member'})`
         }
+      />
+      <DeleteMessagesConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        selectedCount={selectedMessages.length}
+        attachmentCount={selectedAttachmentStats.count}
+        attachmentTotalBytes={selectedAttachmentStats.bytes}
+        deleting={batchDeleting}
+        deletedSoFar={batchDeletedCount}
+        onConfirm={() => void handleBatchDeleteConfirm()}
       />
     </div>
   );

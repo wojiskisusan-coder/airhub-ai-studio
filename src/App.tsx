@@ -1242,6 +1242,11 @@ export default function App() {
         setTransferOverrides((prev) => {
           const curr = prev[p.messageId];
           if (!curr) return prev;
+          if (p.errorMessage === 'Transfer cancelled') {
+            const next = { ...prev };
+            delete next[p.messageId];
+            return next;
+          }
           return {
             ...prev,
             [p.messageId]: {
@@ -3218,6 +3223,11 @@ export default function App() {
     setTransferOverrides((prev) => {
       const curr = prev[messageId];
       if (!curr) return prev;
+      if (errorMessage === 'Transfer cancelled') {
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      }
       return {
         ...prev,
         [messageId]: {

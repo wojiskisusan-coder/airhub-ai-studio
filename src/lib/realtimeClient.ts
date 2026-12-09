@@ -1854,7 +1854,12 @@ export async function sendEncryptedAttachmentWithProgress({
       totalBytes,
     });
   } catch (err) {
-    const message = formatAppError(err, 'Attachment upload failed');
+    const wasCancelled =
+      Boolean(signal?.aborted) ||
+      (err instanceof Error && err.message === 'Transfer cancelled');
+    const message = wasCancelled
+      ? 'Transfer cancelled'
+      : formatAppError(err, 'Attachment upload failed');
     onLocalError?.(messageId, message);
 
     realtimeClient.send('attachment:error', {
@@ -1874,12 +1879,16 @@ export async function sendEncryptedAttachmentWithProgress({
     }
 
     if (msgDocCreated) {
-      try {
-        await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
-          attachmentStatus: 'error',
-        });
-      } catch {
-        // Ignore cleanup update errors
+      if (wasCancelled) {
+        await deleteConversationMessage(conversationId, messageId).catch(() => {});
+      } else {
+        try {
+          await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+            attachmentStatus: 'error',
+          });
+        } catch {
+          // Ignore cleanup update errors
+        }
       }
     }
 
@@ -2680,12 +2689,40 @@ export async function sendGroupAttachmentWithProgress(params: {
       });
     }
   } catch (err) {
-    const message = formatAppError(err, 'Attachment upload failed');
+    const wasCancelled =
+      Boolean(signal?.aborted) ||
+      (err instanceof Error && err.message === 'Transfer cancelled');
+    const message = wasCancelled
+      ? 'Transfer cancelled'
+      : formatAppError(err, 'Attachment upload failed');
     onLocalError?.(messageId, message);
-    if (msgDocCreated) {
-      await updateDoc(doc(db, 'groups', group.id, 'messages', messageId), {
-        attachmentStatus: 'error',
+
+    if (recipientIds.length > 0) {
+      realtimeClient.send('attachment:error', {
+        attachmentId,
+        messageId,
+        conversationId: group.id,
+        recipientIds,
+        errorMessage: message,
+      });
+    }
+
+    if (httpSessionReady) {
+      await fetch(getRelayHttpUrl(`/api/attachments/${encodeURIComponent(attachmentId)}/fail`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ errorMessage: message }),
       }).catch(() => {});
+    }
+
+    if (msgDocCreated) {
+      if (wasCancelled) {
+        await deleteGroupMessage(group.id, messageId).catch(() => {});
+      } else {
+        await updateDoc(doc(db, 'groups', group.id, 'messages', messageId), {
+          attachmentStatus: 'error',
+        }).catch(() => {});
+      }
     }
     throw new Error(message);
   }

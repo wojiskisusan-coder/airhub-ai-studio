@@ -20,8 +20,13 @@
    - Applied to 1:1 user header subtitle (`ChatView.tsx`) and Group/Community member presence header subtitle (`GroupChatView.tsx`, receiving `onlineAccounts` from `App.tsx`), while keeping real-time typing/recording states immediately visible.
    - Added toggleable & adjustable **"Status Reel Animation (VRT)"** settings with a live interactive preview in `SettingsDialog.tsx`.
 
+4. **Delete Messages UI, Cancel Cleanup & Firestore Quota Protection (`src/components/DeleteMessagesConfirmDialog.tsx`, `src/components/ChatView.tsx`, `src/components/GroupChatView.tsx`, `src/lib/realtimeClient.ts`, `src/components/AttachmentCard.tsx`, `src/App.tsx`)**:
+   - Added a multi-select **"Delete messages"** UI in both 1:1 chats (`ChatView.tsx`) and groups (`GroupChatView.tsx`), accessible from the header `⋮` menu or any message's **Select** action, with selection checkboxes, **"Files (N)"** & **"Select all"** quick-select filters, a bottom delete bar, and `DeleteMessagesConfirmDialog` showing attached file sizes and live batch deletion progress.
+   - Cancelling or discarding an attachment upload (`sendEncryptedAttachmentWithProgress`, `sendGroupAttachmentWithProgress`, `handleCancelUpload`) now deletes already-uploaded `/chunks` and the parent message doc in Firestore and clears `transferOverrides` instead of leaving `'error'` documents and orphan chunks behind.
+   - `AttachmentCard` now defers chunk downloads for non-media binary files (`.apk`, `.zip`, etc.) and large media (`> 5 MB`) until explicitly tapped/downloaded, preventing automatic multi-megabyte Firestore chunk reads on every chat open.
+
 ## Next Steps / Notes for Deployment
-- **Important TWA Certificate Action**: Replace the placeholder all-zero SHA-256 fingerprint in `public/.well-known/assetlinks.json` (`00:00:...`) with the actual Play App Signing / release keystore SHA-256 fingerprint for `com.relayline.airhub.lite` so Chrome verifies the TWA cleanly without showing the URL bar.
+- **Digital Asset Links (`public/.well-known/assetlinks.json`)**: Updated for `com.relayline.airhub.lite` with SHA-256 fingerprint `6F:78:3F:49:AD:28:3D:77:AB:C1:1C:E6:1E:D5:1F:88:BF:A8:13:63:38:E7:2E:2E:84:D8:68:2D:9E:76:7E:8C` and direct JSON serving in `vercel.json`.
 - **FCM Push Environment**: Ensure `FIREBASE_SERVICE_ACCOUNT_JSON` (and `VITE_FIREBASE_VAPID_KEY`) are set in the deployment environment for high-priority Android data-only FCM HTTP v1 push delivery.
-- **Firebase Console Reminder**: Keep `air-hub-chats.vercel.app` in Authorized Domains and keep **Anonymous** and **Email/Password** enabled in Sign-in Providers.
+- **Firebase Console Reminder**: Keep `air-hub-chats.vercel.app` in Authorized Domains and keep **Anonymous** and **Email/Password** enabled in Sign-in Providers; `com.relayline.airhub.lite` is the authorized Android companion app sharing Firebase project `gen-lang-client-0843911933`.
 - Keep `firebase-applet-config.json`, `metadata.json`, and existing `vercel.json` CSP/assetlinks/SPA rewrite configs intact during future handoffs.

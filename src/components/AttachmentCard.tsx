@@ -56,6 +56,20 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   const isImage = attachment.mimeType.startsWith('image/');
   const isVideo = attachment.mimeType.startsWith('video/');
   const isAudio = attachment.mimeType.startsWith('audio/');
+  const isInlineMedia = isImage || isVideo || isAudio;
+  const shouldAutoDecrypt = isInlineMedia && attachment.totalBytes <= 5 * 1024 * 1024;
+  const [manualLoadRequested, setManualLoadRequested] = useState(false);
+  const pendingDownloadRef = useRef(false);
+
+  const triggerBrowserDownload = useCallback(
+    (url: string) => {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = attachment.fileName;
+      a.click();
+    },
+    [attachment.fileName]
+  );
 
   const runDecrypt = useCallback(() => {
     if (
@@ -84,10 +98,15 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
         if (!cancelled) {
           setDecryptedUrl(url);
           setDecrypting(false);
+          if (pendingDownloadRef.current) {
+            pendingDownloadRef.current = false;
+            triggerBrowserDownload(url);
+          }
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
+          pendingDownloadRef.current = false;
           const code = err instanceof Error ? err.message : '';
           setDecryptError(
             code === 'FETCH_MISSING'
@@ -111,6 +130,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     aesKey,
     keyTag,
     collectionRoot,
+    triggerBrowserDownload,
   ]);
 
   const [mediaLoaded, setMediaLoaded] = useState(false);
@@ -119,15 +139,21 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     setMediaLoaded(false);
     setDecryptedUrl(null);
     setDecryptError(null);
+    if (!shouldAutoDecrypt && !manualLoadRequested) {
+      return () => {};
+    }
     return runDecrypt();
-  }, [runDecrypt, retryCount]);
+  }, [runDecrypt, retryCount, shouldAutoDecrypt, manualLoadRequested]);
 
   const downloadFile = () => {
-    if (!decryptedUrl) return;
-    const a = document.createElement('a');
-    a.href = decryptedUrl;
-    a.download = attachment.fileName;
-    a.click();
+    if (decryptedUrl) {
+      triggerBrowserDownload(decryptedUrl);
+      return;
+    }
+    if (decrypting || !aesKey || !attachment.attachmentIv) return;
+    pendingDownloadRef.current = true;
+    setManualLoadRequested(true);
+    setRetryCount((n) => n + 1);
   };
 
   if (attachment.status === 'uploading') {
@@ -242,14 +268,27 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
 
   if (attachment.status === 'error') {
     return (
-      <div className="flex items-center gap-2 py-0.5 text-xs">
-        <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />
-        <div className="min-w-0">
-          <p className="truncate font-medium">{attachment.fileName}</p>
-          <p className="text-[11px] opacity-80">
-            {attachment.errorMessage || 'Attachment transfer interrupted'}
-          </p>
+      <div className="flex items-center justify-between gap-2.5 py-0.5 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />
+          <div className="min-w-0">
+            <p className="truncate font-medium">{attachment.fileName}</p>
+            <p className="text-[11px] opacity-80">
+              {attachment.errorMessage || 'Attachment transfer interrupted'}
+            </p>
+          </div>
         </div>
+        {isOwnMessage && onCancelUpload && (
+          <button
+            type="button"
+            onClick={() => onCancelUpload(attachment.id)}
+            className="inline-flex items-center gap-1 rounded-lg bg-destructive/15 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/25 shrink-0 cursor-pointer"
+            title="Discard failed upload"
+          >
+            <X className="h-3 w-3" />
+            <span>Discard</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -277,6 +316,23 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   }
 
   if (isImage) {
+    if (!shouldAutoDecrypt && !manualLoadRequested && !decryptedUrl) {
+      return (
+        <button
+          type="button"
+          onClick={() => setManualLoadRequested(true)}
+          className="flex items-center gap-2.5 rounded-xl border border-black/10 dark:border-white/15 bg-black/5 dark:bg-white/5 px-3 py-2 text-left text-xs hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+        >
+          <Download className="w-4 h-4 shrink-0 opacity-80" />
+          <div className="min-w-0">
+            <div className="font-medium truncate max-w-[190px]">{attachment.fileName}</div>
+            <div className="text-[10.5px] opacity-75">
+              Tap to load image ({formatBytes(attachment.totalBytes)})
+            </div>
+          </div>
+        </button>
+      );
+    }
     return (
       <div className="relative group">
         {(!decryptedUrl || !mediaLoaded) && (
@@ -327,6 +383,23 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
   }
 
   if (isVideo) {
+    if (!shouldAutoDecrypt && !manualLoadRequested && !decryptedUrl) {
+      return (
+        <button
+          type="button"
+          onClick={() => setManualLoadRequested(true)}
+          className="flex items-center gap-2.5 rounded-xl border border-black/10 dark:border-white/15 bg-black/5 dark:bg-white/5 px-3 py-2 text-left text-xs hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer"
+        >
+          <Play className="w-4 h-4 shrink-0 opacity-80" />
+          <div className="min-w-0">
+            <div className="font-medium truncate max-w-[190px]">{attachment.fileName}</div>
+            <div className="text-[10.5px] opacity-75">
+              Tap to load video ({formatBytes(attachment.totalBytes)})
+            </div>
+          </div>
+        </button>
+      );
+    }
     return (
       <div className="relative group">
         {!decryptedUrl ? (
@@ -422,7 +495,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
     <div className="flex items-center gap-2.5 min-w-[200px] py-0.5">
       <FileIcon className="w-6 h-6 opacity-80 shrink-0" />
       <div className="flex-1 min-w-0">
-        {decrypting || !decryptedUrl ? (
+        {decrypting ? (
           <div className="space-y-1.5">
             <div className="text-sm font-medium truncate">{attachment.fileName}</div>
             <ShimmerBlock className="h-2.5 w-28 rounded-md" />
@@ -431,7 +504,7 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
           <>
             <div className="text-sm font-medium truncate">{attachment.fileName}</div>
             <div className="text-[10px] opacity-70 font-mono tabular-nums">
-              {formatBytes(attachment.totalBytes)} · E2EE
+              {formatBytes(attachment.totalBytes)} · E2EE{decryptedUrl ? ' · Ready' : ' · Tap to download'}
             </div>
           </>
         )}
@@ -441,11 +514,11 @@ export const AttachmentCard: React.FC<AttachmentCardProps> = ({
         size="icon"
         variant={isOwnMessage ? 'secondary' : 'outline'}
         className="w-8 h-8 shrink-0"
-        disabled={!decryptedUrl || decrypting}
+        disabled={decrypting || waitingForKey}
         onClick={downloadFile}
         title={`Download ${attachment.fileName}`}
       >
-        {decrypting || !decryptedUrl ? (
+        {decrypting ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
         ) : (
           <Download className="w-4 h-4" />
